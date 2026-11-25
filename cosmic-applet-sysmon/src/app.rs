@@ -382,7 +382,7 @@ impl cosmic::Application for SysmonApplet {
                     // A second copy does not start: it calls Present on the
                     // one already running and exits, so the click raises the
                     // window that is open rather than opening another.
-                    tokio::spawn(cosmic::process::spawn(cmd));
+                    tokio::spawn(cosmic_launch::process::spawn(cmd));
                 }
             },
         }

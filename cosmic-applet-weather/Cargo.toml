@@ -7,6 +7,7 @@ license = "GPL-3.0-only"
 [dependencies]
 cosmic-applets-config.workspace = true
 cosmic-config.workspace = true
+cosmic-launch = { workspace = true, features = ["systemd", "tokio"] }
 i18n-embed-fl.workspace = true
 i18n-embed.workspace = true
 icu = { version = "2.1.1", features = ["compiled_data"] }
