@@ -7,17 +7,16 @@
 //! `progress-visible` are read: `count`, `count-visible` and `urgent` have no agreed look in
 //! this stack.
 
-use std::{collections::HashMap, time::Duration};
+use std::{collections::HashMap, num::NonZeroUsize, time::Duration};
 
 use cosmic::iced::{Subscription, stream};
 use futures::{SinkExt, StreamExt, channel::mpsc::Sender};
 use rustc_hash::FxHashMap;
 use tokio::time::{Instant, sleep, sleep_until};
 use zbus::{
-    Connection, MatchRule, MessageStream,
+    Connection, MatchRule, MessageStream, OwnedVariant, Variant,
     fdo::{DBusProxy, RequestNameFlags},
     message::Type as MessageType,
-    zvariant::{OwnedValue, Value},
 };
 
 const INTERFACE: &str = "com.canonical.Unity.LauncherEntry";
@@ -76,7 +75,7 @@ impl State {
     /// The record outlives `progress-visible: false` on purpose: the dictionary is partial, so
     /// a sender is allowed to hide the bar and later show it again without repeating the
     /// percentage. What is kept here is only ever dropped when the sender leaves the bus.
-    fn apply(&mut self, sender: &str, uri: &str, props: &HashMap<String, OwnedValue>) -> bool {
+    fn apply(&mut self, sender: &str, uri: &str, props: &HashMap<String, OwnedVariant>) -> bool {
         let Some(id) = normalize_app_uri(uri) else {
             return false;
         };
@@ -138,23 +137,23 @@ fn normalize_app_uri(uri: &str) -> Option<String> {
 /// The specification says `d`, but senders are known to put integers in. Anything that is not
 /// a finite number becomes 0: a NaN from a sender that divided by zero must never reach the
 /// layout.
-fn read_progress(value: &OwnedValue) -> f32 {
+fn read_progress(value: &OwnedVariant) -> f32 {
     // A variant inside a variant is what QDBus produces for `a{sv}`: `QDBusVariant` wrapped in
     // `QVariant` marshals as `<<0.5>>`. Without unwrapping it the value falls through to 0 and
     // the button looks idle for the whole operation.
-    let mut value: &Value<'_> = value;
-    while let Value::Value(inner) = value {
+    let mut value: &Variant<'_> = value;
+    while let Variant::Variant(inner) = value {
         value = inner;
     }
     let raw = match value {
-        Value::F64(v) => *v,
-        Value::I64(v) => *v as f64,
-        Value::U64(v) => *v as f64,
-        Value::I32(v) => f64::from(*v),
-        Value::U32(v) => f64::from(*v),
-        Value::I16(v) => f64::from(*v),
-        Value::U16(v) => f64::from(*v),
-        Value::U8(v) => f64::from(*v),
+        Variant::F64(v) => *v,
+        Variant::I64(v) => *v as f64,
+        Variant::U64(v) => *v as f64,
+        Variant::I32(v) => f64::from(*v),
+        Variant::U32(v) => f64::from(*v),
+        Variant::I16(v) => f64::from(*v),
+        Variant::U16(v) => f64::from(*v),
+        Variant::U8(v) => f64::from(*v),
         _ => return 0.0,
     };
     if raw.is_finite() {
@@ -268,17 +267,14 @@ async fn listen(output: &mut Sender<LauncherEntryUpdate>) -> zbus::Result<()> {
     // second panel carries a second copy of this applet, and an external dock may hold the
     // name - so a refusal is not an error and we keep listening either way.
     //
-    // `DoNotQueue` is deliberately absent: without the queue a loser never gets the name, and
+    // `DO_NOT_QUEUE` is deliberately absent: without the queue a loser never gets the name, and
     // the panel restarts this process on every change to its own config, so the new instance
     // asks while the old one is still on the bus. The name would then be left unowned when the
     // old one exits, and every libunity client would fall silent for the rest of the session.
-    // `ReplaceExisting` stays absent for the opposite reason: with it every panel restart
+    // `REPLACE_EXISTING` stays absent for the opposite reason: with it every panel restart
     // would steal the name and make every libunity client resend its whole state.
     match dbus
-        .request_name(
-            UNITY_NAME.try_into()?,
-            RequestNameFlags::AllowReplacement.into(),
-        )
+        .request_name(UNITY_NAME.try_into()?, RequestNameFlags::ALLOW_REPLACEMENT)
         .await
     {
         Ok(reply) => tracing::debug!(?reply, "requested {UNITY_NAME}"),
@@ -290,10 +286,10 @@ async fn listen(output: &mut Sender<LauncherEntryUpdate>) -> zbus::Result<()> {
     // either - the bus delivers broadcast signals to every matching client.
     let rule = MatchRule::builder()
         .msg_type(MessageType::Signal)
-        .interface(INTERFACE)?
-        .member("Update")?
-        .build();
-    let mut updates = MessageStream::for_match_rule(rule, &conn, Some(64)).await?;
+        .interface(INTERFACE)
+        .member("Update")
+        .build()?;
+    let mut updates = MessageStream::for_match_rule(rule, &conn, NonZeroUsize::new(64)).await?;
     let mut owners = dbus.receive_name_owner_changed().await?;
 
     let mut state = State::default();
@@ -318,7 +314,7 @@ async fn listen(output: &mut Sender<LauncherEntryUpdate>) -> zbus::Result<()> {
                 };
                 let body = message.body();
                 let Ok((uri, props)) =
-                    body.deserialize::<(String, HashMap<String, OwnedValue>)>()
+                    body.deserialize::<(String, HashMap<String, OwnedVariant>)>()
                 else {
                     continue;
                 };
@@ -356,11 +352,11 @@ async fn listen(output: &mut Sender<LauncherEntryUpdate>) -> zbus::Result<()> {
 mod tests {
     use super::*;
 
-    fn owned(value: Value<'static>) -> OwnedValue {
-        OwnedValue::try_from(value).unwrap()
+    fn owned(value: Variant<'static>) -> OwnedVariant {
+        OwnedVariant::try_from(value).unwrap()
     }
 
-    fn props(pairs: &[(&str, Value<'static>)]) -> HashMap<String, OwnedValue> {
+    fn props(pairs: &[(&str, Variant<'static>)]) -> HashMap<String, OwnedVariant> {
         pairs
             .iter()
             .map(|(key, value)| ((*key).to_owned(), owned(value.try_clone().unwrap())))
@@ -405,8 +401,8 @@ mod tests {
         let mut state = State::default();
         let shown = |progress| {
             props(&[
-                ("progress", Value::F64(progress)),
-                ("progress-visible", Value::Bool(true)),
+                ("progress", Variant::F64(progress)),
+                ("progress-visible", Variant::Bool(true)),
             ])
         };
         state.apply(":1.1", "application://Fun.WMDE.Files.desktop", &shown(0.9));
@@ -424,26 +420,26 @@ mod tests {
 
     #[test]
     fn reads_progress_of_any_numeric_type() {
-        assert_eq!(read_progress(&owned(Value::F64(0.42))), 0.42);
-        assert_eq!(read_progress(&owned(Value::F64(-1.0))), 0.0);
-        assert_eq!(read_progress(&owned(Value::F64(2.0))), 1.0);
-        assert_eq!(read_progress(&owned(Value::F64(f64::NAN))), 0.0);
-        assert_eq!(read_progress(&owned(Value::F64(f64::INFINITY))), 0.0);
-        assert_eq!(read_progress(&owned(Value::I32(1))), 1.0);
-        assert_eq!(read_progress(&owned(Value::from("0.5"))), 0.0);
+        assert_eq!(read_progress(&owned(Variant::F64(0.42))), 0.42);
+        assert_eq!(read_progress(&owned(Variant::F64(-1.0))), 0.0);
+        assert_eq!(read_progress(&owned(Variant::F64(2.0))), 1.0);
+        assert_eq!(read_progress(&owned(Variant::F64(f64::NAN))), 0.0);
+        assert_eq!(read_progress(&owned(Variant::F64(f64::INFINITY))), 0.0);
+        assert_eq!(read_progress(&owned(Variant::I32(1))), 1.0);
+        assert_eq!(read_progress(&owned(Variant::from("0.5"))), 0.0);
     }
 
     #[test]
     fn reads_progress_wrapped_in_a_variant() {
         // QDBus marshals `a{sv}` as a variant inside a variant: `<<0.5>>`.
         assert_eq!(
-            read_progress(&owned(Value::Value(Box::new(Value::F64(0.42))))),
+            read_progress(&owned(Variant::Variant(Box::new(Variant::F64(0.42))))),
             0.42
         );
         assert_eq!(
-            read_progress(&owned(Value::Value(Box::new(Value::Value(Box::new(
-                Value::I32(1)
-            )))))),
+            read_progress(&owned(Variant::Variant(Box::new(Variant::Variant(
+                Box::new(Variant::I32(1))
+            ))))),
             1.0
         );
     }
@@ -453,30 +449,30 @@ mod tests {
         let mut state = State::default();
 
         // Progress on its own is not painted: the specification gates it on progress-visible.
-        assert!(state.apply(":1.1", URI, &props(&[("progress", Value::F64(0.4))])));
+        assert!(state.apply(":1.1", URI, &props(&[("progress", Variant::F64(0.4))])));
         assert!(state.snapshot().is_empty());
 
         // The flag alone turns on what was already accumulated.
         assert!(state.apply(
             ":1.1",
             URI,
-            &props(&[("progress-visible", Value::Bool(true))])
+            &props(&[("progress-visible", Variant::Bool(true))])
         ));
         assert_eq!(state.snapshot().get(ID), Some(&0.4));
 
         // A moving percentage does not have to repeat the flag.
-        assert!(state.apply(":1.1", URI, &props(&[("progress", Value::F64(0.7))])));
+        assert!(state.apply(":1.1", URI, &props(&[("progress", Variant::F64(0.7))])));
         assert_eq!(state.snapshot().get(ID), Some(&0.7));
 
         assert!(state.apply(
             ":1.1",
             URI,
-            &props(&[("progress-visible", Value::Bool(false))])
+            &props(&[("progress-visible", Variant::Bool(false))])
         ));
         assert!(state.snapshot().is_empty());
 
         // Still hidden: the sender never turned the flag back on.
-        assert!(state.apply(":1.1", URI, &props(&[("progress", Value::F64(0.9))])));
+        assert!(state.apply(":1.1", URI, &props(&[("progress", Variant::F64(0.9))])));
         assert!(state.snapshot().is_empty());
     }
 
@@ -487,8 +483,8 @@ mod tests {
             ":1.1",
             URI,
             &props(&[
-                ("count", Value::I64(5)),
-                ("count-visible", Value::Bool(true)),
+                ("count", Variant::I64(5)),
+                ("count-visible", Variant::Bool(true)),
             ])
         ));
         assert!(state.snapshot().is_empty());
@@ -499,8 +495,8 @@ mod tests {
         let mut state = State::default();
         let shown = |progress| {
             props(&[
-                ("progress", Value::F64(progress)),
-                ("progress-visible", Value::Bool(true)),
+                ("progress", Variant::F64(progress)),
+                ("progress-visible", Variant::Bool(true)),
             ])
         };
         state.apply(":1.1", URI, &shown(0.9));
@@ -518,8 +514,8 @@ mod tests {
     fn one_sender_reporting_two_ids_leaves_at_once() {
         let mut state = State::default();
         let shown = props(&[
-            ("progress", Value::F64(0.5)),
-            ("progress-visible", Value::Bool(true)),
+            ("progress", Variant::F64(0.5)),
+            ("progress-visible", Variant::Bool(true)),
         ]);
         state.apply(":1.1", URI, &shown);
         state.apply(":1.1", "application://fun.wmde.term.desktop", &shown);
