@@ -21,6 +21,20 @@
                     control: Toggle,
                     default: "false",
                 ),
+                Setting(
+                    key: "show_over_fullscreen",
+                    label: { "": "Over full-screen windows", "uk": "Поверх повноекранних вікон" },
+                    description: {
+                        "": "Which banners still appear while a window fills the screen.",
+                        "uk": "Які спливні вікна показувати, коли вікно займає весь екран.",
+                    },
+                    control: Choice(items: [
+                        (value: "None",       label: { "": "None",        "uk": "Жодних" }),
+                        (value: "UrgentOnly", label: { "": "Urgent only", "uk": "Лише термінові" }),
+                        (value: "All",        label: { "": "All",         "uk": "Усі" }),
+                    ]),
+                    default: "None",
+                ),
             ],
         ),
         (
