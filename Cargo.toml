@@ -31,6 +31,7 @@ anyhow = "1.0.102"
 cctk = { git = "https://github.com/pop-os/cosmic-protocols", package = "cosmic-client-toolkit", rev = "c0cff4d" }
 cosmic-applets-config = { path = "cosmic-applets-config" }
 wmde-sysmon = { path = "wmde-sysmon" }
+cosmic-launch = { git = "https://github.com/pop-os/libcosmic" }
 cosmic-protocols = { git = "https://github.com/pop-os/cosmic-protocols", default-features = false, features = [
     "client",
 ], rev = "c0cff4d" }
@@ -49,7 +50,6 @@ libcosmic = { path = "../libcosmic", default-features = false, features = [
     "multi-window",
     "tokio",
     "wayland",
-    "desktop-systemd-scope",
     "winit",
 ] }
 reqwest = { version = "0.12", default-features = false, features = [
@@ -60,14 +60,14 @@ rust-embed = "8.11.0"
 rust-embed-utils = "8.11.0"
 rustc-hash = "2.1"
 rustix = { version = "1.1", features = ["fs", "process"] }
-zbus = { version = "5.14.0", default-features = false, features = ["tokio"] }
+zbus = { version = "6.2.1", default-features = false, features = ["tokio"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3.22", features = ["env-filter"] }
 tracing-log = "0.2.0"
 tokio = { version = "1.49.0", features = ["full"] }
 cosmic-config = { path = "../libcosmic/cosmic-config" }
 serde = { version = "1.0.228", features = ["derive"] }
-zlink = "0.5.0"
+zlink = "0.8.0"
 
 # WMDE: the release profile every package of the stack shares.
 #  - panic = "abort" drops .eh_frame and .gcc_except_table; catch_unwind stops catching,
@@ -93,6 +93,7 @@ libcosmic = { path = "../libcosmic" }
 cosmic-config = { path = "../libcosmic/cosmic-config" }
 cosmic-config-derive = { path = "../libcosmic/cosmic-config-derive" }
 cosmic-theme = { path = "../libcosmic/cosmic-theme" }
+cosmic-launch = { path = "../libcosmic/cosmic-launch" }
 iced = { path = "../libcosmic/iced" }
 iced_accessibility = { path = "../libcosmic/iced/accessibility" }
 iced_core = { path = "../libcosmic/iced/core" }
@@ -137,21 +138,17 @@ sctk = { package = "smithay-client-toolkit", version = "0.20.0" }
 cosmic-protocols = { git = "https://github.com/pop-os/cosmic-protocols//", rev = "c0cff4d" }
 cosmic-client-toolkit = { git = "https://github.com/pop-os/cosmic-protocols//", rev = "c0cff4d" }
 
-# [patch.'https://github.com/pop-os/dbus-settings-bindings']
-# cosmic-dbus-networkmanager = { path = "../dbus-settings-bindings/networkmanager" }
-# upower_dbus = { path = "../dbus-settings-bindings/upower" }
-# nm-secret-agent-manager = { path = "../dbus-settings-bindings/nm-secret-agent-manager" }
-
 # WMDE: redirect standard D-Bus binding crates to the local wmde-dbus-settings-bindings
 # fork (source-purity; these bind standard freedesktop/system services, identical to pop-os).
+# Upstream's zbus 6 names; switcheroo-control-zbus comes in through cosmic-launch, a11y-zbus
+# and upower-zbus through the settings subscriptions.
 [patch."https://github.com/pop-os/dbus-settings-bindings"]
-cosmic-dbus-a11y = { path = "../wmde-dbus-settings-bindings/a11y" }
-cosmic-dbus-networkmanager = { path = "../wmde-dbus-settings-bindings/networkmanager" }
+a11y-zbus = { path = "../wmde-dbus-settings-bindings/a11y" }
+cosmic-login1-zbus = { path = "../wmde-dbus-settings-bindings/login1" }
 mpris2-zbus = { path = "../wmde-dbus-settings-bindings/mpris2" }
-nm-secret-agent-manager = { path = "../wmde-dbus-settings-bindings/nm-secret-agent-manager" }
-switcheroo-control = { path = "../wmde-dbus-settings-bindings/switcheroo-control" }
-timedate-zbus = { path = "../wmde-dbus-settings-bindings/timedate" }
-upower_dbus = { path = "../wmde-dbus-settings-bindings/upower" }
+switcheroo-control-zbus = { path = "../wmde-dbus-settings-bindings/switcheroo-control" }
+timedate1-zbus = { path = "../wmde-dbus-settings-bindings/timedate1" }
+upower-zbus = { path = "../wmde-dbus-settings-bindings/upower" }
 
 # WMDE: redirect the panel config crates to the local wmde-panel fork.
 [patch."https://github.com/pop-os/cosmic-panel"]

@@ -199,14 +199,6 @@ impl cosmic::Application for CosmicBluetoothApplet {
                     crate::bluetooth::BluerAgentEvent::RequestDeviceAuthorization(_d, _tx) => {
                         // TODO anything to be done here?
                     }
-                    crate::bluetooth::BluerAgentEvent::RequestServiceAuthorization(
-                        _d,
-                        _service,
-                        _tx,
-                    ) => {
-                        // my headphones seem to always request this
-                        // doesn't seem to be defined in the UX mockups
-                    }
                 },
             },
             Message::Request(r) => {
@@ -267,8 +259,7 @@ impl cosmic::Application for CosmicBluetoothApplet {
                 }
             }
             Message::CloseRequested(id) => {
-                if Some(id) == self.popup {
-                    self.popup = None;
+                if Some(id) == self.popup.take() {
                     set_discovery(false);
                 }
                 return cosmic::task::future(
@@ -299,7 +290,7 @@ impl cosmic::Application for CosmicBluetoothApplet {
                         cmd.env("XDG_ACTIVATION_TOKEN", &token);
                         cmd.env("DESKTOP_STARTUP_ID", &token);
                     }
-                    tokio::spawn(cosmic::process::spawn(cmd));
+                    tokio::spawn(cosmic_launch::process::spawn(cmd));
                 }
             },
             Message::ToggleBluetooth(enabled) => {
