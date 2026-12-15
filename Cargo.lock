@@ -8060,7 +8060,6 @@ dependencies = [
 name = "wmde-sysmon"
 version = "1.0.15"
 dependencies = [
- "libcosmic",
  "tracing",
 ]
 

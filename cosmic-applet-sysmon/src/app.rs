@@ -24,8 +24,7 @@
 //! wakeups than the work itself.
 
 use crate::fl;
-use wmde_sysmon::graph::{self, Colors, Kind, MAX_BANDS, Metrics, Ring, Strip};
-use wmde_sysmon::probe::{Probe, Sample, Sources};
+use cosmic::wmde_graph::{self as graph, Colors, Kind, MAX_BANDS, Metrics, Ring, Strip};
 use cosmic::{
     Element, Task, app,
     applet::token::subscription::{TokenRequest, TokenUpdate, activation_token_subscription},
@@ -44,6 +43,7 @@ use cosmic_applets_config::sysmon::SysmonAppletConfig;
 use cosmic_config::CosmicConfigEntry;
 use std::sync::LazyLock;
 use std::time::Duration;
+use wmde_sysmon::probe::{Probe, Sample, Sources};
 
 /// What a click opens. Not a hard dependency of the package: without it
 /// installed the click does nothing at all, which is the same as turning
