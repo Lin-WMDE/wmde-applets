@@ -549,13 +549,36 @@ fn scan(dir: &str, keep: fn(&Path) -> bool) -> Option<Vec<Box<str>>> {
     Some(names)
 }
 
-/// A whole block device backed by real hardware, and not an optical drive.
+/// A whole block device backed by real hardware, with a medium in it, and not an optical
+/// drive or an eMMC boot area.
 ///
 /// The `device` link is the filter `/sys/block` needs: loop, ram, zram, dm-\* and md\* have
 /// none, and partitions are not listed here at all. A drive does have one, and is dropped
-/// separately - an empty tray is not a disk of the machine.
+/// separately - an empty tray is not a disk of the machine. So is an empty card reader slot:
+/// the reader keeps a node per slot with `size` 0 until a card goes in, and the next rescan
+/// picks the card up. `hidden` is the kernel's own word for a node not to show.
 fn is_disk(path: &Path) -> bool {
-    path.join("device").exists() && !holds(path.join("device/type"), SCSI_TYPE_ROM)
+    path.join("device").exists()
+        && !path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(is_emmc_boot_area)
+        && !holds(path.join("device/type"), SCSI_TYPE_ROM)
+        && !holds(path.join("size"), "0")
+        && !holds(path.join("hidden"), "1")
+}
+
+/// `mmcblk<N>boot<M>`: a boot area of an eMMC, listed next to the card with the same `device`
+/// link. Nothing in `/sys` but the name, which the kernel fixes, tells it from the card.
+fn is_emmc_boot_area(name: &str) -> bool {
+    name.strip_prefix("mmcblk")
+        .and_then(|rest| rest.split_once("boot"))
+        .is_some_and(|(card, area)| {
+            !card.is_empty()
+                && card.bytes().all(|b| b.is_ascii_digit())
+                && !area.is_empty()
+                && area.bytes().all(|b| b.is_ascii_digit())
+        })
 }
 
 /// A network card of this machine, with its link up.
@@ -885,5 +908,53 @@ mod tests {
         meters[0].seen = false;
         assert_eq!(settle(&mut meters), [0.0, 0.0]);
         assert_eq!(meters[0].rate, [0.0, 0.0]);
+    }
+
+    /// A `/sys/block` built in a temporary directory: only disks with a medium are listed.
+    #[test]
+    fn the_disk_list_leaves_out_what_holds_no_medium() {
+        let root = std::env::temp_dir().join(format!("wmde-sysmon-block-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let node = |name: &str, files: &[(&str, &str)], device: bool| {
+            let dir = root.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            if device {
+                std::fs::create_dir_all(dir.join("device")).unwrap();
+            }
+            for (file, text) in files {
+                std::fs::write(dir.join(file), format!("{text}\n")).unwrap();
+            }
+        };
+        node("sda", &[("size", "1953525168"), ("hidden", "0")], true);
+        node("nvme0n1", &[("size", "1000215216")], true);
+        node("mmcblk0", &[("size", "61071360")], true);
+        node("sdb", &[("size", "0")], true); // empty card reader slot
+        node(
+            "nvme0c0n1",
+            &[("size", "1000215216"), ("hidden", "1")],
+            true,
+        );
+        node("mmcblk0boot0", &[("size", "8192")], true);
+        node("mmcblk0boot1", &[("size", "8192")], true);
+        node("loop0", &[("size", "4096")], false);
+        node("sr0", &[("size", "2097151")], true);
+        std::fs::write(root.join("sr0/device/type"), "5\n").unwrap();
+
+        let names = scan(root.to_str().unwrap(), is_disk);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(
+            names.unwrap(),
+            vec![Box::from("mmcblk0"), Box::from("nvme0n1"), Box::from("sda")]
+        );
+    }
+
+    #[test]
+    fn only_the_boot_area_name_marks_an_emmc_boot_area() {
+        assert!(is_emmc_boot_area("mmcblk0boot0"));
+        assert!(is_emmc_boot_area("mmcblk12boot1"));
+        assert!(!is_emmc_boot_area("mmcblk0"));
+        assert!(!is_emmc_boot_area("mmcblkboot0"));
+        assert!(!is_emmc_boot_area("mmcblk0boot"));
+        assert!(!is_emmc_boot_area("sdboot0"));
     }
 }
