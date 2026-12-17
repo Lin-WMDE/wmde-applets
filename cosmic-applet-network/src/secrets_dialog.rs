@@ -174,7 +174,8 @@ impl cosmic::Application for SecretsDialog {
         settings.platform_specific.application_id = APP_ID.to_owned();
         let (window, open) = window::open(settings);
 
-        let mut tasks = vec![open.discard()];
+        let mut tasks = Vec::new();
+        let mut first_field = None;
         let state = match request.ask {
             Ask::Fields { message, fields } => {
                 let fields: Vec<Field> = fields
@@ -188,9 +189,7 @@ impl cosmic::Application for SecretsDialog {
                         id: widget::Id::new(format!("secret-{index}")),
                     })
                     .collect();
-                if let Some(first) = fields.first() {
-                    tasks.push(widget::text_input::focus(first.id.clone()));
-                }
+                first_field = fields.first().map(|first| first.id.clone());
                 State::Fields { message, fields }
             }
             Ask::OpenConnect {
@@ -217,6 +216,12 @@ impl cosmic::Application for SecretsDialog {
                 }
             }
         };
+
+        // A field cannot take focus before its window exists.
+        tasks.push(match first_field {
+            Some(id) => open.then(move |_| widget::text_input::focus(id.clone())),
+            None => open.discard(),
+        });
 
         let mut app = Self {
             core,
