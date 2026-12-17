@@ -1074,9 +1074,6 @@ async fn secrets_window(
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
     let mut command = tokio::process::Command::new(SECRETS_WINDOW);
-    // The applet's own connection to the panel; inherited, it makes the window try a closed
-    // descriptor instead of the compositor at WAYLAND_DISPLAY.
-    command.env_remove("WAYLAND_SOCKET");
     command
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
@@ -1097,12 +1094,20 @@ async fn secrets_window(
     stdin.write_all(line.as_bytes()).await.ok()?;
     stdin.flush().await.ok()?;
 
-    // stdin stays open while the window is up: the window goes away when it closes.
-    let mut reply = String::new();
-    BufReader::new(stdout).read_line(&mut reply).await.ok()?;
+    // stdin stays open while the window is up: the window goes away when it closes. The
+    // window's log lines share its stdout, so the reply is the line that is a JSON object; the
+    // rest is read and dropped, which also keeps the pipe from filling up.
+    let mut lines = BufReader::new(stdout).lines();
+    let mut secrets = None;
+    while let Ok(Some(line)) = lines.next_line().await {
+        if let Ok(reply) = serde_json::from_str::<HashMap<String, String>>(line.trim()) {
+            secrets = Some(reply);
+            break;
+        }
+    }
     drop(stdin);
     let _ = child.wait().await;
-    serde_json::from_str(reply.trim()).ok()
+    secrets
 }
 
 /// Hands the window's secrets to NetworkManager, or cancels when there are none.
