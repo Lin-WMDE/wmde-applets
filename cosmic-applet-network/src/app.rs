@@ -2,7 +2,10 @@ use indexmap::IndexMap;
 use nmrs::{
     ActiveConnection, ActiveConnectionState, ConnectByUuidConfig, ConnectType, ConnectivityState,
     EapOptions, NetworkEvent, NetworkManager as NmrsManager, NetworkSnapshot, WifiSecurity,
-    agent::{SecretAgent, SecretAgentCapabilities, SecretRequest, SecretResponder, SecretSetting},
+    agent::{
+        SecretAgent, SecretAgentCapabilities, SecretAgentFlags, SecretRequest, SecretResponder,
+        SecretSetting,
+    },
 };
 use rustc_hash::FxHashSet;
 use secure_string::SecureString;
@@ -992,6 +995,18 @@ fn secret_agent_task(
             tokio::select! {
                 req = requests.next() => match req {
                     Some(req) => {
+                        // Without ALLOW_INTERACTION or REQUEST_NEW the caller only wants
+                        // stored secrets (Settings reading a profile, an auto-connect). The
+                        // applet stores none and shows nothing, so it answers at once
+                        // instead of holding the request until it times out.
+                        if !req.flags.intersects(
+                            SecretAgentFlags::ALLOW_INTERACTION | SecretAgentFlags::REQUEST_NEW,
+                        ) {
+                            if let Err(e) = req.responder.no_secrets().await {
+                                tracing::warn!("secret agent reply failed: {e}");
+                            }
+                            continue;
+                        }
                         let event = secret_request_to_event(req).await;
                         let _ = emitter.emit(event).await;
                     }
