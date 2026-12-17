@@ -963,7 +963,18 @@ fn secret_agent_task(
                         if !req.flags.intersects(
                             SecretAgentFlags::ALLOW_INTERACTION | SecretAgentFlags::REQUEST_NEW,
                         ) {
-                            if let Err(e) = req.responder.no_secrets().await {
+                            // libnm cannot tell which secrets a VPN plugin needs, so
+                            // NetworkManager asks the agents even when the profile stores them
+                            // all, and sends the stored ones along. Handing those back, as the
+                            // plugins' own auth dialogs do, lets it return them; NoSecrets, or
+                            // an answer without secrets, fails the whole request.
+                            let reply = match req.setting {
+                                SecretSetting::Vpn { .. } if !req.existing_secrets.is_empty() => {
+                                    req.responder.vpn_secrets(req.existing_secrets).await
+                                }
+                                _ => req.responder.no_secrets().await,
+                            };
+                            if let Err(e) = reply {
                                 tracing::warn!("secret agent reply failed: {e}");
                             }
                             continue;
