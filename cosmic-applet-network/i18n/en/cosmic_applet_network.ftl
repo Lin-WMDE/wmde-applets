@@ -37,3 +37,12 @@ vpn-secret-psk = Pre-shared key (PSK)
 vpn-secret-key-password = Certificate key password
 vpn-secret-pin = PIN
 vpn-secret-proxy-password = Proxy password
+
+# OpenConnect sign-in in the applet popup
+openconnect-signing-in = Signing in to the server...
+openconnect-next = Next
+openconnect-untrusted = The certificate of server { $host } failed verification
+openconnect-trust = Trust
+openconnect-failed = Could not sign in
+openconnect-close = Close
+openconnect-no-server = The profile names no server

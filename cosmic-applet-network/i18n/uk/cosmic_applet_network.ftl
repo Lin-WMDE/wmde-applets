@@ -37,3 +37,12 @@ vpn-secret-psk = Спільний ключ (PSK)
 vpn-secret-key-password = Пароль ключа сертифіката
 vpn-secret-pin = PIN
 vpn-secret-proxy-password = Пароль проксі
+
+# OpenConnect sign-in in the applet popup
+openconnect-signing-in = Вхід на сервер...
+openconnect-next = Далі
+openconnect-untrusted = Сертифікат сервера { $host } не пройшов перевірку
+openconnect-trust = Довіряти
+openconnect-failed = Не вдалося увійти
+openconnect-close = Закрити
+openconnect-no-server = У профілі не вказано сервер

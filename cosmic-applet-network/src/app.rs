@@ -46,6 +46,7 @@ use futures::{
 
 use crate::{
     config, fl,
+    openconnect::{self, Question},
     vpn_secrets::{self, SecretKind},
 };
 
@@ -262,6 +263,7 @@ pub struct MyNetworkState {
     pub devices: Vec<Arc<DeviceInfo>>,
     pub nm_state: NetworkManagerState,
     pub requested_vpn: Option<RequestedVpn>,
+    pub openconnect_login: Option<OpenConnectLogin>,
     pub pending_vpn: Option<PendingVpn>,
 }
 
@@ -279,6 +281,33 @@ pub struct RequestedVpn {
     /// One field per secret key; each key is answered with its own value.
     secrets: Vec<VpnSecretField>,
     responder: SecretResponderHandle,
+}
+
+/// An OpenConnect sign-in in progress; its secrets come from `openconnect --authenticate`.
+#[derive(Debug, Clone)]
+pub struct OpenConnectLogin {
+    /// Which sign-in the [`Message::OpenConnect`] events belong to.
+    run: u64,
+    uuid: Arc<str>,
+    description: Option<String>,
+    responder: SecretResponderHandle,
+    /// Answers for `openconnect`; closing the channel stops it.
+    answers: UnboundedSender<String>,
+    /// The server certificate pin the user trusts for this profile.
+    servercert: Option<String>,
+    state: OpenConnectState,
+}
+
+#[derive(Debug, Clone)]
+pub enum OpenConnectState {
+    Working,
+    Question {
+        context: Vec<String>,
+        question: Question,
+        answer: SecureString,
+        hidden: bool,
+    },
+    Failed(String),
 }
 
 #[derive(Debug, Clone)]
@@ -323,9 +352,18 @@ pub enum NmAgentEvent {
 
 #[derive(Debug, Clone)]
 pub enum AgentSetting {
-    WifiPsk { ssid: String },
+    WifiPsk {
+        ssid: String,
+    },
     WifiEap,
-    Vpn { prompt: vpn_secrets::Prompt },
+    Vpn {
+        prompt: vpn_secrets::Prompt,
+    },
+    /// `None` when the profile names no server.
+    OpenConnect {
+        args: Option<Vec<String>>,
+        servercert: Option<String>,
+    },
     Other,
 }
 
@@ -346,6 +384,8 @@ struct CosmicNetworkApplet {
     token_tx: Option<calloop::channel::Sender<TokenRequest>>,
     secret_agent_reregister_tx: Option<UnboundedSender<()>>,
     failed_known_ssids: FxHashSet<Arc<str>>,
+    /// Counts OpenConnect sign-ins, see [`OpenConnectLogin::run`].
+    openconnect_runs: u64,
 
     /// When defined, displays connections for the specific device.
     active_device: Option<Arc<DeviceInfo>>,
@@ -440,6 +480,10 @@ fn vpn_section<'a>(
                 .align_x(Alignment::Center),
             );
             vpn_col = vpn_col.push(col);
+        }
+
+        if let Some(login) = nm_state.openconnect_login.as_ref() {
+            vpn_col = vpn_col.push(openconnect_view(login));
         }
 
         let vpn_toggle_btn = menu_button(row::with_children([
@@ -1037,9 +1081,17 @@ async fn secret_request_to_event(req: SecretRequest) -> NmAgentEvent {
         SecretSetting::WifiPsk { ssid } => AgentSetting::WifiPsk { ssid },
         SecretSetting::WifiEap { .. } => AgentSetting::WifiEap,
         SecretSetting::Vpn { service_type, .. } => {
-            let data = vpn_data(&req.connection_uuid).await;
-            AgentSetting::Vpn {
-                prompt: vpn_secrets::prompt(&service_type, &req.hints, &data),
+            let (data, user_data) = vpn_profile(&req.connection_uuid).await;
+            if service_type == openconnect::SERVICE {
+                let user = user_data.get(openconnect::USER_KEY).map(String::as_str);
+                AgentSetting::OpenConnect {
+                    args: openconnect::args(&data, user),
+                    servercert: openconnect::servercert(&req.connection_uuid, &user_data),
+                }
+            } else {
+                AgentSetting::Vpn {
+                    prompt: vpn_secrets::prompt(&service_type, &req.hints, &data),
+                }
             }
         }
         _ => AgentSetting::Other,
@@ -1053,23 +1105,133 @@ async fn secret_request_to_event(req: SecretRequest) -> NmAgentEvent {
     }
 }
 
-/// The profile's `vpn.data`: the plugin settings and the `<key>-flags` of its secrets.
-async fn vpn_data(uuid: &str) -> HashMap<String, String> {
+/// The profile's `vpn.data` (the plugin settings and the `<key>-flags` of its secrets) and
+/// its `user.data`.
+async fn vpn_profile(uuid: &str) -> (HashMap<String, String>, HashMap<String, String>) {
     let settings = match NmrsManager::new().await {
         Ok(nm) => nm.get_saved_connection_raw(uuid).await,
         Err(e) => Err(e),
     };
-    match settings {
-        Ok(mut settings) => settings
-            .remove("vpn")
-            .and_then(|mut vpn| vpn.remove("data"))
-            .and_then(|data| HashMap::try_from(data).ok())
-            .unwrap_or_default(),
+    let mut settings = match settings {
+        Ok(settings) => settings,
         Err(e) => {
             tracing::warn!("reading VPN profile {uuid} failed: {e}");
-            HashMap::new()
+            return Default::default();
+        }
+    };
+    let mut data = |section: &str| {
+        settings
+            .remove(section)
+            .and_then(|mut section| section.remove("data"))
+            .and_then(|data| HashMap::try_from(data).ok())
+            .unwrap_or_default()
+    };
+    (data("vpn"), data("user"))
+}
+
+fn openconnect_view(login: &OpenConnectLogin) -> Element<'_, Message> {
+    let mut content: Vec<Element<'_, Message>> = vec![
+        text::body(login.description.as_deref().unwrap_or(login.uuid.as_ref()))
+            .width(Length::Fill)
+            .into(),
+    ];
+    let cancel =
+        || Element::from(button::standard(fl!("cancel")).on_press(Message::CancelVPNConnection));
+    let mut buttons = Vec::new();
+
+    match &login.state {
+        OpenConnectState::Working => {
+            content.push(
+                text::caption(fl!("openconnect-signing-in"))
+                    .width(Length::Fill)
+                    .into(),
+            );
+            buttons.push(cancel());
+        }
+        OpenConnectState::Question {
+            context,
+            question,
+            answer,
+            hidden,
+        } => {
+            for line in context {
+                content.push(text::caption(line.as_str()).width(Length::Fill).into());
+            }
+            match question {
+                Question::Text { label, .. } => {
+                    content.push(
+                        secure_input(
+                            "",
+                            Cow::Borrowed(answer.unsecure()),
+                            Some(Message::ToggleOpenConnectVisibility),
+                            *hidden,
+                        )
+                        .label(label.as_str())
+                        .on_input(|s| Message::OpenConnectInput(s.into()))
+                        .on_paste(|s| Message::OpenConnectInput(s.into()))
+                        .on_submit(|_| Message::OpenConnectSubmit)
+                        .width(Length::Fill)
+                        .into(),
+                    );
+                    buttons.push(cancel());
+                    buttons.push(
+                        button::suggested(fl!("openconnect-next"))
+                            .on_press(Message::OpenConnectSubmit)
+                            .into(),
+                    );
+                }
+                Question::Choice { label, choices } => {
+                    content.push(text::caption(label.as_str()).width(Length::Fill).into());
+                    for choice in choices {
+                        content.push(
+                            button::standard(choice.as_str())
+                                .on_press(Message::OpenConnectChoice(choice.clone()))
+                                .width(Length::Fill)
+                                .into(),
+                        );
+                    }
+                    buttons.push(cancel());
+                }
+                Question::Certificate { host, reason, pin } => {
+                    content.push(
+                        text::body(fl!("openconnect-untrusted", host = host.as_str()))
+                            .width(Length::Fill)
+                            .into(),
+                    );
+                    content.push(text::caption(reason.as_str()).width(Length::Fill).into());
+                    content.push(text::caption(pin.as_str()).width(Length::Fill).into());
+                    buttons.push(cancel());
+                    buttons.push(
+                        button::suggested(fl!("openconnect-trust"))
+                            .on_press(Message::OpenConnectSubmit)
+                            .into(),
+                    );
+                }
+            }
+        }
+        OpenConnectState::Failed(error) => {
+            content.push(
+                text::body(fl!("openconnect-failed"))
+                    .width(Length::Fill)
+                    .into(),
+            );
+            content.push(text::caption(error.as_str()).width(Length::Fill).into());
+            buttons.push(
+                button::standard(fl!("openconnect-close"))
+                    .on_press(Message::CancelVPNConnection)
+                    .into(),
+            );
         }
     }
+
+    content.push(row::with_children(buttons).spacing(24).into());
+    padded_control(
+        column::with_children(content)
+            .spacing(8)
+            .align_x(Alignment::Center),
+    )
+    .align_x(Alignment::Center)
+    .into()
 }
 
 fn vpn_secret_label(secret: &VpnSecretField) -> String {
@@ -1146,12 +1308,109 @@ pub(crate) enum Message {
     WiFiEnable(bool),
     /// Refresh state
     Refresh,
+    /// An event of the OpenConnect sign-in with this run number.
+    OpenConnect(u64, openconnect::Event),
+    OpenConnectInput(SecureString),
+    ToggleOpenConnectVisibility,
+    /// Sends the typed answer, or trusts the server certificate.
+    OpenConnectSubmit,
+    OpenConnectChoice(String),
     ToggleVPNPasswordVisibility(usize),
     ConnectVPNWithPassword,
     VPNPasswordUpdate(usize, SecureString),
     CancelVPNConnection,
     /// Selects a device to display connections from
     SelectDevice(Option<Arc<DeviceInfo>>),
+}
+
+impl CosmicNetworkApplet {
+    fn start_openconnect(
+        &mut self,
+        uuid: String,
+        description: Option<String>,
+        responder: SecretResponderHandle,
+        args: Option<Vec<String>>,
+        servercert: Option<String>,
+    ) -> app::Task<Message> {
+        if let Some(old) = self.nm_state.openconnect_login.take() {
+            old.answers.close_channel();
+        }
+        self.openconnect_runs += 1;
+        let run = self.openconnect_runs;
+        let (answers, answers_rx) = unbounded();
+        let mut login = OpenConnectLogin {
+            run,
+            uuid: uuid.into(),
+            description,
+            responder: responder.clone(),
+            answers,
+            servercert,
+            state: OpenConnectState::Working,
+        };
+
+        let Some(args) = args else {
+            login.state = OpenConnectState::Failed(fl!("openconnect-no-server"));
+            self.nm_state.openconnect_login = Some(login);
+            return release_responder(responder);
+        };
+        self.nm_state.openconnect_login = Some(login);
+        Task::stream(openconnect::run(args, answers_rx))
+            .map(move |event| cosmic::Action::App(Message::OpenConnect(run, event)))
+    }
+
+    fn openconnect_event(&mut self, run: u64, event: openconnect::Event) -> app::Task<Message> {
+        let Some(login) = self
+            .nm_state
+            .openconnect_login
+            .as_mut()
+            .filter(|login| login.run == run)
+        else {
+            return Task::none();
+        };
+
+        match event {
+            openconnect::Event::Question { context, question } => {
+                // A certificate the user trusted before is accepted without asking again.
+                if let Question::Certificate { pin, .. } = &question
+                    && login.servercert.as_deref() == Some(pin.as_str())
+                {
+                    let _ = login.answers.unbounded_send("yes".to_owned());
+                    return Task::none();
+                }
+                let hidden = matches!(question, Question::Text { hidden: true, .. });
+                login.state = OpenConnectState::Question {
+                    context,
+                    question,
+                    answer: SecureString::from(String::new()),
+                    hidden,
+                };
+                Task::none()
+            }
+            openconnect::Event::Finished(Ok(secrets)) => {
+                let responder = login.responder.clone();
+                self.nm_state.openconnect_login = None;
+                Task::future(async move {
+                    if let Some(responder) = responder.lock().await.take()
+                        && let Err(e) = responder.vpn_secrets(secrets).await
+                    {
+                        tracing::error!("vpn secret reply failed: {e}");
+                    }
+                    Message::Refresh
+                })
+                .map(cosmic::Action::App)
+            }
+            openconnect::Event::Finished(Err(error)) => {
+                let responder = login.responder.clone();
+                if error.is_empty() {
+                    self.nm_state.openconnect_login = None;
+                } else {
+                    tracing::warn!("OpenConnect sign-in failed: {error}");
+                    login.state = OpenConnectState::Failed(error);
+                }
+                release_responder(responder)
+            }
+        }
+    }
 }
 
 impl cosmic::Application for CosmicNetworkApplet {
@@ -1604,6 +1863,15 @@ impl cosmic::Application for CosmicNetworkApplet {
                             }
                         }
                     } else if known_vpn {
+                        if let AgentSetting::OpenConnect { args, servercert } = setting {
+                            return self.start_openconnect(
+                                connection_uuid,
+                                description,
+                                responder,
+                                args,
+                                servercert,
+                            );
+                        }
                         let prompt = match setting {
                             AgentSetting::Vpn { prompt } => prompt,
                             _ => vpn_secrets::prompt("", &[], &HashMap::new()),
@@ -1637,6 +1905,9 @@ impl cosmic::Application for CosmicNetworkApplet {
                 NmAgentEvent::CancelGetSecrets => {
                     self.new_connection = None;
                     self.nm_state.requested_vpn = None;
+                    if let Some(login) = self.nm_state.openconnect_login.take() {
+                        login.answers.close_channel();
+                    }
                 }
                 NmAgentEvent::Failed(error) => {
                     tracing::error!("Error from secret agent: {error}");
@@ -1693,14 +1964,73 @@ impl cosmic::Application for CosmicNetworkApplet {
                 }
             }
             Message::CancelVPNConnection => {
-                if let Some(req) = self.nm_state.requested_vpn.take() {
+                let responder = if let Some(login) = self.nm_state.openconnect_login.take() {
+                    login.answers.close_channel();
+                    Some(login.responder)
+                } else {
+                    self.nm_state.requested_vpn.take().map(|req| req.responder)
+                };
+                if let Some(responder) = responder {
                     return Task::future(async move {
-                        if let Some(responder) = req.responder.lock().await.take() {
+                        if let Some(responder) = responder.lock().await.take() {
                             let _ = responder.cancel().await;
                         }
                         Message::NoOp
                     })
                     .map(cosmic::Action::App);
+                }
+            }
+            Message::OpenConnect(run, event) => return self.openconnect_event(run, event),
+            Message::OpenConnectInput(input) => {
+                if let Some(OpenConnectLogin {
+                    state: OpenConnectState::Question { answer, .. },
+                    ..
+                }) = self.nm_state.openconnect_login.as_mut()
+                {
+                    *answer = input;
+                }
+            }
+            Message::ToggleOpenConnectVisibility => {
+                if let Some(OpenConnectLogin {
+                    state: OpenConnectState::Question { hidden, .. },
+                    ..
+                }) = self.nm_state.openconnect_login.as_mut()
+                {
+                    *hidden = !*hidden;
+                }
+            }
+            Message::OpenConnectSubmit => {
+                let Some(login) = self.nm_state.openconnect_login.as_mut() else {
+                    return Task::none();
+                };
+                let OpenConnectState::Question {
+                    question, answer, ..
+                } = &login.state
+                else {
+                    return Task::none();
+                };
+                let mut task = Task::none();
+                let reply = match question {
+                    Question::Text { .. } => answer.unsecure().to_owned(),
+                    Question::Certificate { pin, .. } => {
+                        login.servercert = Some(pin.clone());
+                        task = cosmic::task::future(openconnect::remember_servercert(
+                            login.uuid.to_string(),
+                            pin.clone(),
+                        ))
+                        .map(|()| cosmic::Action::App(Message::NoOp));
+                        "yes".to_owned()
+                    }
+                    Question::Choice { .. } => return Task::none(),
+                };
+                let _ = login.answers.unbounded_send(reply);
+                login.state = OpenConnectState::Working;
+                return task;
+            }
+            Message::OpenConnectChoice(choice) => {
+                if let Some(login) = self.nm_state.openconnect_login.as_mut() {
+                    let _ = login.answers.unbounded_send(choice);
+                    login.state = OpenConnectState::Working;
                 }
             }
         }

@@ -54,11 +54,11 @@ build() {
 
 package() {
   cd "$srcdir/$pkgname"
-  # Installs /usr/bin/wmde-applets + wmde-applet-* symlinks, fun.wmde.*.desktop,
-  # the fun.wmde.Applets metainfo, the fun.wmde.StatusNotifierWatcher D-Bus/systemd
-  # units, the fun.wmde.Settings.Applet.NetworkManager.SecretAgent policy and per-applet
-  # icons (wmde-applet-* / fun.wmde.*). The fun.wmde.Tk and fun.wmde.AppList defaults are
-  # NOT installed from here - they are part of the theme and ship in wmde-themes.
+  # Installs /usr/bin/wmde-applets + wmde-applet-* and wmde-openconnect-browser symlinks,
+  # fun.wmde.*.desktop, the fun.wmde.Applets metainfo, the fun.wmde.StatusNotifierWatcher
+  # D-Bus/systemd units, the fun.wmde.Settings.Applet.NetworkManager.SecretAgent policy and
+  # per-applet icons (wmde-applet-* / fun.wmde.*). The fun.wmde.Tk and fun.wmde.AppList
+  # defaults are NOT installed from here - they are part of the theme and ship in wmde-themes.
   just rootdir="$pkgdir" prefix=/usr install
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }
