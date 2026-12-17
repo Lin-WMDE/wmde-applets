@@ -1074,6 +1074,9 @@ async fn secrets_window(
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
     let mut command = tokio::process::Command::new(SECRETS_WINDOW);
+    // The applet's own connection to the panel; inherited, it makes the window try a closed
+    // descriptor instead of the compositor at WAYLAND_DISPLAY.
+    command.env_remove("WAYLAND_SOCKET");
     command
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
