@@ -28,3 +28,5 @@ indexmap = "2.13.0"
 secure-string = "0.3.0"
 uuid = { version = "1.21.0", features = ["v4"] }
 nmrs = "3.5.2"
+serde.workspace = true
+serde_json = "1.0.154"

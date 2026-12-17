@@ -10,6 +10,8 @@
 
 use std::collections::HashMap;
 
+use serde::{Deserialize, Serialize};
+
 /// `NMSettingSecretFlags`.
 const AGENT_OWNED: u32 = 0x1;
 const NOT_SAVED: u32 = 0x2;
@@ -22,8 +24,10 @@ const SSTP: &str = "org.freedesktop.NetworkManager.sstp";
 const STRONGSWAN: &str = "org.freedesktop.NetworkManager.strongswan";
 
 /// What a secret is, for the caption of its field. Also the order of the fields.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum SecretKind {
+    /// The 802.1x identity, when the profile has none.
+    User,
     Password,
     PreSharedKey,
     KeyPassword,

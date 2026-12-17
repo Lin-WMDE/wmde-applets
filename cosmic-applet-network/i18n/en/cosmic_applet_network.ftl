@@ -46,3 +46,7 @@ openconnect-trust = Trust
 openconnect-failed = Could not sign in
 openconnect-close = Close
 openconnect-no-server = The profile names no server
+
+# Secrets window opened by the applet's secret agent
+secrets-connect = Connect
+secret-user = User name

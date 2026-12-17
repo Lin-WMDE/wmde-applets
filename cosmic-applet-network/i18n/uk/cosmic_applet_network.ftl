@@ -46,3 +46,7 @@ openconnect-trust = Довіряти
 openconnect-failed = Не вдалося увійти
 openconnect-close = Закрити
 openconnect-no-server = У профілі не вказано сервер
+
+# Secrets window opened by the applet's secret agent
+secrets-connect = Підключити
+secret-user = Імʼя користувача

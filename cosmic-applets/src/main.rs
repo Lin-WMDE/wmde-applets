@@ -25,6 +25,7 @@ fn main() -> cosmic::iced::Result {
         "wmde-applet-minimize" => cosmic_applet_minimize::run(),
         "wmde-applet-network" => cosmic_applet_network::run(),
         "wmde-openconnect-browser" => cosmic_applet_network::open_sign_on_page(),
+        "wmde-network-secrets" => cosmic_applet_network::run_secrets_window(),
         "wmde-applet-notifications" => cosmic_applet_notifications::run(),
         "wmde-applet-power" => cosmic_applet_power::run(),
         "wmde-applet-status-area" => cosmic_applet_status_area::run(),
