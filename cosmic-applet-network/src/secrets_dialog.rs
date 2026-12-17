@@ -376,11 +376,20 @@ impl cosmic::Application for SecretsDialog {
                         Question::Choice { label, choices } => {
                             controls.push(text::body(label.as_str()).into());
                             for choice in choices {
+                                // A text button's width reaches only its label row; the
+                                // width that fills has to sit on a custom button.
                                 controls.push(
-                                    button::standard(choice.as_str())
-                                        .on_press(Message::Choice(choice.clone()))
-                                        .width(Length::Fill)
-                                        .into(),
+                                    button::custom(
+                                        text::body(choice.as_str())
+                                            .center()
+                                            .width(Length::Fill)
+                                            .height(Length::Fill),
+                                    )
+                                    .class(cosmic::theme::Button::Standard)
+                                    .width(Length::Fill)
+                                    .height(Length::Fixed(f32::from(spacing.space_l)))
+                                    .on_press(Message::Choice(choice.clone()))
+                                    .into(),
                                 );
                             }
                         }
