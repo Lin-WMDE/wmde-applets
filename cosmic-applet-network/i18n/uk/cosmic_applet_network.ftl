@@ -30,3 +30,10 @@ retry = Повторити спробу
 
 # Caption under the name of each Wi-Fi adapter when the machine has more than one
 adapter = Адаптер
+
+# Captions of the secret fields when a VPN asks for its secrets
+vpn-secret-password = Пароль
+vpn-secret-psk = Спільний ключ (PSK)
+vpn-secret-key-password = Пароль ключа сертифіката
+vpn-secret-pin = PIN
+vpn-secret-proxy-password = Пароль проксі

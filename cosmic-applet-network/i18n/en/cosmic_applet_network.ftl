@@ -30,3 +30,10 @@ retry = Retry
 
 # Caption under the name of each Wi-Fi adapter when the machine has more than one
 adapter = Adapter
+
+# Captions of the secret fields when a VPN asks for its secrets
+vpn-secret-password = Password
+vpn-secret-psk = Pre-shared key (PSK)
+vpn-secret-key-password = Certificate key password
+vpn-secret-pin = PIN
+vpn-secret-proxy-password = Proxy password

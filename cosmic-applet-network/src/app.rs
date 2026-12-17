@@ -41,7 +41,10 @@ use futures::{
     lock::Mutex as AsyncMutex,
 };
 
-use crate::{config, fl};
+use crate::{
+    config, fl,
+    vpn_secrets::{self, SecretKind},
+};
 
 pub fn run() -> cosmic::iced::Result {
     cosmic::applet::run::<CosmicNetworkApplet>(())
@@ -268,12 +271,19 @@ pub type SecretResponderHandle = Arc<AsyncMutex<Option<SecretResponder>>>;
 pub struct RequestedVpn {
     uuid: Arc<str>,
     description: Option<String>,
-    password: SecureString,
-    password_hidden: bool,
+    /// The plugin's own text for this request.
+    message: Option<String>,
+    /// One field per secret key; each key is answered with its own value.
+    secrets: Vec<VpnSecretField>,
     responder: SecretResponderHandle,
-    /// VPN secret keys NM hinted as needed (e.g. `["password"]`). When empty,
-    /// `"password"` is used as a fallback.
-    secret_keys: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct VpnSecretField {
+    key: String,
+    kind: SecretKind,
+    value: SecureString,
+    hidden: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -312,7 +322,7 @@ pub enum NmAgentEvent {
 pub enum AgentSetting {
     WifiPsk { ssid: String },
     WifiEap,
-    Vpn { secret_keys: Vec<String> },
+    Vpn { prompt: vpn_secrets::Prompt },
     Other,
 }
 
@@ -377,7 +387,7 @@ fn vpn_section<'a>(
             .push(padded_control(divider::horizontal::default()).padding([space_xxs, space_s]));
 
         if let Some(requested_vpn) = nm_state.requested_vpn.as_ref() {
-            let column_content = vec![
+            let mut column_content = vec![
                 text::body(
                     requested_vpn
                         .description
@@ -386,17 +396,27 @@ fn vpn_section<'a>(
                 )
                 .width(Length::Fill)
                 .into(),
-                secure_input(
-                    "",
-                    Cow::Borrowed(requested_vpn.password.unsecure()),
-                    Some(Message::ToggleVPNPasswordVisibility),
-                    requested_vpn.password_hidden,
-                )
-                .on_input(|s| Message::VPNPasswordUpdate(s.into()))
-                .on_paste(|s| Message::VPNPasswordUpdate(s.into()))
-                .on_submit(|_| Message::ConnectVPNWithPassword)
-                .width(Length::Fill)
-                .into(),
+            ];
+            if let Some(message) = requested_vpn.message.as_deref() {
+                column_content.push(text::caption(message).width(Length::Fill).into());
+            }
+            for (index, secret) in requested_vpn.secrets.iter().enumerate() {
+                column_content.push(
+                    secure_input(
+                        "",
+                        Cow::Borrowed(secret.value.unsecure()),
+                        Some(Message::ToggleVPNPasswordVisibility(index)),
+                        secret.hidden,
+                    )
+                    .label(vpn_secret_label(secret))
+                    .on_input(move |s| Message::VPNPasswordUpdate(index, s.into()))
+                    .on_paste(move |s| Message::VPNPasswordUpdate(index, s.into()))
+                    .on_submit(|_| Message::ConnectVPNWithPassword)
+                    .width(Length::Fill)
+                    .into(),
+                );
+            }
+            column_content.push(
                 row::with_children([
                     button::standard(fl!("cancel"))
                         .on_press(Message::CancelVPNConnection)
@@ -407,7 +427,7 @@ fn vpn_section<'a>(
                 ])
                 .spacing(24)
                 .into(),
-            ];
+            );
             let col: Element<'a, Message> = Element::from(
                 padded_control(
                     column::with_children(column_content)
@@ -972,7 +992,7 @@ fn secret_agent_task(
             tokio::select! {
                 req = requests.next() => match req {
                     Some(req) => {
-                        let event = secret_request_to_event(req);
+                        let event = secret_request_to_event(req).await;
                         let _ = emitter.emit(event).await;
                     }
                     None => break,
@@ -997,13 +1017,16 @@ fn secret_agent_task(
     }))
 }
 
-fn secret_request_to_event(req: SecretRequest) -> NmAgentEvent {
+async fn secret_request_to_event(req: SecretRequest) -> NmAgentEvent {
     let setting = match req.setting {
         SecretSetting::WifiPsk { ssid } => AgentSetting::WifiPsk { ssid },
         SecretSetting::WifiEap { .. } => AgentSetting::WifiEap,
-        SecretSetting::Vpn { .. } => AgentSetting::Vpn {
-            secret_keys: req.hints.clone(),
-        },
+        SecretSetting::Vpn { service_type, .. } => {
+            let data = vpn_data(&req.connection_uuid).await;
+            AgentSetting::Vpn {
+                prompt: vpn_secrets::prompt(&service_type, &req.hints, &data),
+            }
+        }
         _ => AgentSetting::Other,
     };
 
@@ -1012,6 +1035,36 @@ fn secret_request_to_event(req: SecretRequest) -> NmAgentEvent {
         connection_id: req.connection_id,
         setting,
         responder: Arc::new(AsyncMutex::new(Some(req.responder))),
+    }
+}
+
+/// The profile's `vpn.data`: the plugin settings and the `<key>-flags` of its secrets.
+async fn vpn_data(uuid: &str) -> HashMap<String, String> {
+    let settings = match NmrsManager::new().await {
+        Ok(nm) => nm.get_saved_connection_raw(uuid).await,
+        Err(e) => Err(e),
+    };
+    match settings {
+        Ok(mut settings) => settings
+            .remove("vpn")
+            .and_then(|mut vpn| vpn.remove("data"))
+            .and_then(|data| HashMap::try_from(data).ok())
+            .unwrap_or_default(),
+        Err(e) => {
+            tracing::warn!("reading VPN profile {uuid} failed: {e}");
+            HashMap::new()
+        }
+    }
+}
+
+fn vpn_secret_label(secret: &VpnSecretField) -> String {
+    match secret.kind {
+        SecretKind::Password => fl!("vpn-secret-password"),
+        SecretKind::PreSharedKey => fl!("vpn-secret-psk"),
+        SecretKind::KeyPassword => fl!("vpn-secret-key-password"),
+        SecretKind::Pin => fl!("vpn-secret-pin"),
+        SecretKind::ProxyPassword => fl!("vpn-secret-proxy-password"),
+        SecretKind::Other => secret.key.clone(),
     }
 }
 
@@ -1078,9 +1131,9 @@ pub(crate) enum Message {
     WiFiEnable(bool),
     /// Refresh state
     Refresh,
-    ToggleVPNPasswordVisibility,
+    ToggleVPNPasswordVisibility(usize),
     ConnectVPNWithPassword,
-    VPNPasswordUpdate(SecureString),
+    VPNPasswordUpdate(usize, SecureString),
     CancelVPNConnection,
     /// Selects a device to display connections from
     SelectDevice(Option<Arc<DeviceInfo>>),
@@ -1536,17 +1589,25 @@ impl cosmic::Application for CosmicNetworkApplet {
                             }
                         }
                     } else if known_vpn {
-                        let secret_keys = match &setting {
-                            AgentSetting::Vpn { secret_keys } => secret_keys.clone(),
-                            _ => Vec::new(),
+                        let prompt = match setting {
+                            AgentSetting::Vpn { prompt } => prompt,
+                            _ => vpn_secrets::prompt("", &[], &HashMap::new()),
                         };
                         self.nm_state.requested_vpn = Some(RequestedVpn {
                             uuid: connection_uuid.into(),
                             description,
-                            password: SecureString::from(String::new()),
-                            password_hidden: true,
+                            message: prompt.message,
+                            secrets: prompt
+                                .secrets
+                                .into_iter()
+                                .map(|(key, kind)| VpnSecretField {
+                                    key,
+                                    kind,
+                                    value: SecureString::from(String::new()),
+                                    hidden: true,
+                                })
+                                .collect(),
                             responder: responder.clone(),
-                            secret_keys,
                         });
                         consumed = true;
                     }
@@ -1569,16 +1630,20 @@ impl cosmic::Application for CosmicNetworkApplet {
             Message::Refresh => {
                 return snapshot_task().map(cosmic::Action::App);
             }
-            Message::ToggleVPNPasswordVisibility => {
-                if let Some(requested_vpn) = self.nm_state.requested_vpn.as_mut() {
-                    requested_vpn.password_hidden = !requested_vpn.password_hidden;
+            Message::ToggleVPNPasswordVisibility(index) => {
+                if let Some(secret) = self
+                    .nm_state
+                    .requested_vpn
+                    .as_mut()
+                    .and_then(|requested_vpn| requested_vpn.secrets.get_mut(index))
+                {
+                    secret.hidden = !secret.hidden;
                 }
             }
             Message::ConnectVPNWithPassword => {
                 if let Some(RequestedVpn {
-                    password,
+                    secrets: fields,
                     responder,
-                    secret_keys,
                     ..
                 }) = self.nm_state.requested_vpn.take()
                 {
@@ -1587,15 +1652,12 @@ impl cosmic::Application for CosmicNetworkApplet {
                             return Message::Refresh;
                         };
 
-                        let mut secrets: HashMap<String, String> = HashMap::new();
-                        let value = password.unsecure().to_owned();
-                        if secret_keys.is_empty() {
-                            secrets.insert("password".to_owned(), value);
-                        } else {
-                            for key in secret_keys {
-                                secrets.insert(key, value.clone());
-                            }
-                        }
+                        // Each key gets its own value; a field left empty is not sent.
+                        let secrets: HashMap<String, String> = fields
+                            .into_iter()
+                            .filter(|field| !field.value.unsecure().is_empty())
+                            .map(|field| (field.key, field.value.unsecure().to_owned()))
+                            .collect();
 
                         if let Err(e) = responder.vpn_secrets(secrets).await {
                             tracing::error!("vpn secret reply failed: {e}");
@@ -1605,9 +1667,14 @@ impl cosmic::Application for CosmicNetworkApplet {
                     .map(cosmic::Action::App);
                 }
             }
-            Message::VPNPasswordUpdate(secure_string) => {
-                if let Some(requested_vpn) = self.nm_state.requested_vpn.as_mut() {
-                    requested_vpn.password = secure_string;
+            Message::VPNPasswordUpdate(index, secure_string) => {
+                if let Some(secret) = self
+                    .nm_state
+                    .requested_vpn
+                    .as_mut()
+                    .and_then(|requested_vpn| requested_vpn.secrets.get_mut(index))
+                {
+                    secret.value = secure_string;
                 }
             }
             Message::CancelVPNConnection => {
