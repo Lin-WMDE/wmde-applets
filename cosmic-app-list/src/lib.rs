@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 mod app;
+mod desktop_watch;
 mod launcher_entry;
 mod localize;
 mod wayland_handler;

@@ -16,6 +16,7 @@ i18n-embed-fl.workspace = true
 image = { version = "0.25.9", default-features = false }
 libcosmic = { workspace = true, features = ["desktop"] }
 memmap2 = "0.9.10"
+notify = "8.2.2"
 fastrand = "2.3.0"
 rust-embed.workspace = true
 rustix.workspace = true

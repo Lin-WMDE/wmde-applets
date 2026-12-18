@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use crate::{
+    desktop_watch::desktop_entries_subscription,
     fl,
     launcher_entry::{LauncherEntryUpdate, launcher_entry_subscription},
     wayland_subscription::{
@@ -395,6 +396,7 @@ pub enum Message {
     OpenFavorites,
     OpenActive,
     LauncherEntry(LauncherEntryUpdate),
+    DesktopEntriesChanged,
     Surface(surface::Action<Message>),
 }
 
@@ -707,6 +709,16 @@ fn find_desktop_entries<'a>(
 }
 
 #[inline]
+/// WMDE: puts the entry read anew into `item`, looked up as when the item was made. An entry
+/// rewritten in place keeps its id, so without this a button shows the old name and icon until
+/// the panel restarts. An item that finds no entry keeps the one it has: its window is still
+/// open, or its entry was matched by the window title.
+fn refresh_desktop_info(entries: &[DesktopEntry], item: &mut DockItem) {
+    if let Some(entry) = fde::find_app_by_id(entries, Ascii::new(&item.original_app_id)) {
+        item.desktop_info = Arc::new(entry.clone());
+    }
+}
+
 fn gpu_preference(desktop_entry: &DesktopEntry) -> gpu::Preference {
     if desktop_entry.prefers_non_default_gpu() {
         gpu::Preference::NonDefault
@@ -1663,6 +1675,17 @@ impl cosmic::Application for CosmicAppList {
                         })
                         .collect();
             }
+            Message::DesktopEntriesChanged => {
+                self.update_desktop_entries();
+                for item in self
+                    .active_list
+                    .iter_mut()
+                    .chain(self.pinned_list.iter_mut())
+                    .chain(self.popup.as_mut().map(|popup| &mut popup.dock_item))
+                {
+                    refresh_desktop_info(&self.desktop_entries, item);
+                }
+            }
             Message::CloseRequested(id) => {
                 if Some(id) == self.popup.as_ref().map(|p| p.id) {
                     self.popup = None;
@@ -2596,6 +2619,7 @@ impl cosmic::Application for CosmicAppList {
                 Message::ConfigUpdated(u.config)
             }),
             launcher_entry_subscription().map(Message::LauncherEntry),
+            desktop_entries_subscription().map(|_| Message::DesktopEntriesChanged),
         ])
     }
 
@@ -2649,7 +2673,8 @@ impl AsMimeTypes for DndPathBuf {
 
 #[cfg(test)]
 mod tests {
-    use super::{fill_steps, id_matches};
+    use super::{DesktopEntry, DockItem, fill_steps, id_matches, refresh_desktop_info};
+    use std::sync::Arc;
 
     #[test]
     fn fill_is_whole_percents_of_the_button() {
@@ -2686,5 +2711,42 @@ mod tests {
             "fun.wmde.files"
         ));
         assert!(!id_matches("", "fun.wmde.files", "fun.wmde.files"));
+    }
+
+    fn entry(id: &str, name: &str) -> DesktopEntry {
+        let text = format!("[Desktop Entry]\nType=Application\nName={name}\n");
+        DesktopEntry::from_str(format!("/applications/{id}.desktop"), &text, Some(&["uk"])).unwrap()
+    }
+
+    fn item(original_app_id: &str, entry: DesktopEntry) -> DockItem {
+        DockItem {
+            id: 1,
+            toplevels: Vec::new(),
+            desktop_info: Arc::new(entry),
+            original_app_id: original_app_id.to_string(),
+        }
+    }
+
+    fn name(item: &DockItem) -> String {
+        item.desktop_info.full_name(&["uk"]).unwrap().into_owned()
+    }
+
+    #[test]
+    fn a_rewritten_entry_reaches_its_button() {
+        let id = "fun.wmde.QVirt.Machine.m0123";
+        let mut button = item(id, entry(id, "qg-r"));
+        refresh_desktop_info(
+            &[entry("other", "Other"), entry(id, "qg-renamed")],
+            &mut button,
+        );
+        assert_eq!(name(&button), "qg-renamed");
+    }
+
+    #[test]
+    fn a_button_without_an_entry_keeps_its_own() {
+        // A Wine window: its entry was found by the window title, not by its app id.
+        let mut button = item("game.exe", entry("game", "Game"));
+        refresh_desktop_info(&[entry("other", "Other")], &mut button);
+        assert_eq!(name(&button), "Game");
     }
 }
