@@ -73,10 +73,13 @@ impl App {
         let icon_size = self.core.applet.suggested_size(true).0 as u32
             + self.core.applet.suggested_padding(true).1 as u32 * 2;
         let n = self.menus.len() as u32;
-        window::resize(
-            self.core.main_window_id().unwrap(),
-            iced::Size::new(1.max(icon_size * n) as f32, icon_size as f32),
-        )
+        // WMDE: the icons line up along the panel, so a vertical panel grows the height.
+        let length = 1.max(icon_size * n) as f32;
+        let size = match self.core.applet.anchor {
+            PanelAnchor::Top | PanelAnchor::Bottom => iced::Size::new(length, icon_size as f32),
+            PanelAnchor::Left | PanelAnchor::Right => iced::Size::new(icon_size as f32, length),
+        };
+        window::resize(self.core.main_window_id().unwrap(), size)
     }
 
     fn overflow_index(&self) -> Option<usize> {
@@ -196,16 +199,13 @@ impl cosmic::Application for App {
                     Task::none()
                 }
                 status_notifier_watcher::Event::Registered(name) => {
-                    let (state, cmd) = status_menu::State::new(name);
-                    if let Some((id, m)) = self
-                        .menus
-                        .iter_mut()
-                        .find(|(_, prev_state)| prev_state.name() == state.name())
-                    {
-                        *m = state;
-                        let id = *id;
-                        return cmd.map(move |msg| cosmic::action::app(Msg::StatusMenu((id, msg))));
+                    // WMDE: an item registering again under the same name is the item already
+                    // shown. Replacing its state would show the placeholder icon for good: the
+                    // icon subscription is keyed by the name and is not started again.
+                    if self.menus.values().any(|menu| menu.name() == name.name()) {
+                        return Task::none();
                     }
+                    let (state, cmd) = status_menu::State::new(name);
                     let id = self.next_menu_id();
                     self.menus.insert(id, state);
                     app::Task::batch([
@@ -227,6 +227,16 @@ impl cosmic::Application for App {
                         }
                     }
                     self.resize_window()
+                }
+                status_notifier_watcher::Event::Reset => {
+                    self.menus.clear();
+                    self.scroll_states.clear();
+                    self.open_menu = None;
+                    self.hovered_menu = None;
+                    let mut tasks = vec![self.resize_window()];
+                    tasks.extend(self.popup.take().map(destroy_popup));
+                    tasks.extend(self.overflow_popup.take().map(destroy_popup));
+                    Task::batch(tasks)
                 }
                 status_notifier_watcher::Event::Error(err) => {
                     eprintln!("Status notifier error: {err}");
@@ -546,6 +556,35 @@ impl cosmic::Application for App {
                     .into()
             });
 
+        let overflow_button = overflow_index.map(|_| {
+            let chevron = mouse_area(
+                self.core
+                    .applet
+                    .icon_button(match self.core.applet.anchor {
+                        PanelAnchor::Bottom => "go-up-symbolic",
+                        PanelAnchor::Left => "go-next-symbolic",
+                        PanelAnchor::Right => "go-previous-symbolic",
+                        PanelAnchor::Top => "go-down-symbolic",
+                    })
+                    .on_press_down(Msg::ToggleOverflow),
+            )
+            .on_enter(Msg::HoveredOverflow);
+
+            // WMDE: an icon-only chevron on the panel, and the glyph itself
+            // only says which way the overflow opens. applet_tooltip draws
+            // the hint as its own wayland subsurface and picks the side from
+            // the panel anchor.
+            Element::from(self.core.applet.applet_tooltip(
+                Element::from(chevron),
+                fl!("show-hidden-icons"),
+                self.overflow_popup.is_some(),
+                Msg::Surface,
+                None,
+            ))
+        });
+
+        // WMDE: the overflow button ends the column of a vertical panel as it ends the row of a
+        // horizontal one; without it the icons past the cut are out of reach.
         self.core
             .applet
             .autosize_window(
@@ -553,35 +592,10 @@ impl cosmic::Application for App {
                     self.core.applet.anchor,
                     PanelAnchor::Left | PanelAnchor::Right
                 ) {
-                    Element::from(iced::widget::column(children))
+                    Element::from(iced::widget::column(children).push_maybe(overflow_button))
                 } else {
                     iced::widget::row(children)
-                        .push_maybe(overflow_index.map(|_| {
-                            let chevron = mouse_area(
-                                self.core
-                                    .applet
-                                    .icon_button(match self.core.applet.anchor {
-                                        PanelAnchor::Bottom => "go-up-symbolic",
-                                        PanelAnchor::Left => "go-next-symbolic",
-                                        PanelAnchor::Right => "go-previous-symbolic",
-                                        PanelAnchor::Top => "go-down-symbolic",
-                                    })
-                                    .on_press_down(Msg::ToggleOverflow),
-                            )
-                            .on_enter(Msg::HoveredOverflow);
-
-                            // WMDE: an icon-only chevron on the panel, and the glyph itself
-                            // only says which way the overflow opens. applet_tooltip draws
-                            // the hint as its own wayland subsurface and picks the side from
-                            // the panel anchor.
-                            Element::from(self.core.applet.applet_tooltip(
-                                Element::from(chevron),
-                                fl!("show-hidden-icons"),
-                                self.overflow_popup.is_some(),
-                                Msg::Surface,
-                                None,
-                            ))
-                        }))
+                        .push_maybe(overflow_button)
                         .into()
                 },
             )

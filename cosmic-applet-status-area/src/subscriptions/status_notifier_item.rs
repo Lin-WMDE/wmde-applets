@@ -117,12 +117,34 @@ impl StatusNotifierItem {
 
     pub fn icon_subscription(&self) -> iced::Subscription<IconUpdate> {
         async fn icon_events(item_proxy: StatusNotifierItemProxy<'static>) -> IconUpdate {
-            let icon_name = item_proxy.icon_name().await;
-            let icon_pixmap = item_proxy.icon_pixmap().await;
+            let mut icon_name = item_proxy.icon_name().await.ok();
+            let mut icon_pixmap = item_proxy.icon_pixmap().await.ok();
+            // WMDE: an item asking for attention shows its attention icon, by name or by
+            // pixmap, when it has one.
+            if item_proxy
+                .status()
+                .await
+                .is_ok_and(|status| status == "NeedsAttention")
+            {
+                let name = item_proxy
+                    .attention_icon_name()
+                    .await
+                    .ok()
+                    .filter(|name| !name.is_empty());
+                let pixmap = item_proxy
+                    .attention_icon_pixmap()
+                    .await
+                    .ok()
+                    .filter(|pixmap| !pixmap.is_empty());
+                if name.is_some() || pixmap.is_some() {
+                    icon_name = name;
+                    icon_pixmap = pixmap;
+                }
+            }
             let icon_theme_path = item_proxy.icon_theme_path().await.map(PathBuf::from);
             IconUpdate {
-                name: icon_name.ok(),
-                pixmap: icon_pixmap.ok(),
+                name: icon_name,
+                pixmap: icon_pixmap,
                 theme_path: icon_theme_path.ok().filter(|x| !x.as_os_str().is_empty()),
             }
         }
@@ -146,8 +168,16 @@ impl StatusNotifierItem {
                 let item_proxy = item_proxy.clone();
                 async move {
                     let new_icon_stream = item_proxy.receive_new_icon().await.unwrap();
+                    // WMDE: the status and the attention icon change the icon shown too.
+                    let new_status_stream = item_proxy.receive_new_status().await.unwrap();
+                    let new_attention_stream =
+                        item_proxy.receive_new_attention_icon().await.unwrap();
                     futures::stream::once(async {})
-                        .chain(new_icon_stream.map(|_| ()))
+                        .chain(futures::stream_select!(
+                            new_icon_stream.map(|_| ()),
+                            new_status_stream.map(|_| ()),
+                            new_attention_stream.map(|_| ())
+                        ))
                         .then(move |()| icon_events(item_proxy.clone()))
                 }
                 .flatten_stream()
@@ -196,6 +226,21 @@ pub trait StatusNotifierItem {
 
     #[zbus(signal)]
     fn new_icon(&self) -> zbus::Result<()>;
+
+    #[zbus(property)]
+    fn status(&self) -> zbus::Result<String>;
+
+    #[zbus(property)]
+    fn attention_icon_name(&self) -> zbus::Result<String>;
+
+    #[zbus(property)]
+    fn attention_icon_pixmap(&self) -> zbus::Result<Vec<Icon>>;
+
+    #[zbus(signal)]
+    fn new_status(&self, status: String) -> zbus::Result<()>;
+
+    #[zbus(signal)]
+    fn new_attention_icon(&self) -> zbus::Result<()>;
 
     fn provide_xdg_activation_token(&self, token: String) -> zbus::Result<()>;
 

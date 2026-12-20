@@ -18,6 +18,8 @@ pub enum Event {
     Connected(zbus::Connection),
     Registered(StatusNotifierItem),
     Unregistered(String),
+    /// WMDE: the watcher restarted; the items it lists follow as `Registered`.
+    Reset,
     Error(String), // XXX
 }
 

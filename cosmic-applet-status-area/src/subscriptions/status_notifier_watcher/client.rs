@@ -50,14 +50,47 @@ pub async fn watch(connection: &zbus::Connection) -> zbus::Result<EventStream> {
         });
 
     let items = watcher.registered_status_notifier_items().await?;
-    let connection = connection.clone();
+    let connection_clone = connection.clone();
     let items_stream = futures::stream::iter(items.into_iter())
-        .then(move |name| status_notifier_item(connection.clone(), name));
+        .then(move |name| status_notifier_item(connection_clone.clone(), name));
+
+    // WMDE: a watcher that restarts loses its list without unregistering anything, and the
+    // items register again with the new one, some under new names. A new owner of the watcher
+    // name therefore resets the tray and lists the items of the new watcher.
+    let connection = connection.clone();
+    let restart_stream = watcher
+        .inner()
+        .receive_owner_changed()
+        .await?
+        .filter_map(futures::future::ready)
+        .then(move |_| Box::pin(watcher_restarted(connection.clone(), watcher.clone())))
+        .flat_map(futures::stream::iter);
 
     Ok(Box::pin(items_stream.chain(futures::stream_select!(
         registered_stream,
-        unregistered_stream
+        unregistered_stream,
+        restart_stream
     ))))
+}
+
+async fn watcher_restarted(
+    connection: zbus::Connection,
+    watcher: StatusNotifierWatcherProxy<'static>,
+) -> Vec<Event> {
+    let mut events = vec![Event::Reset];
+    let name = connection.unique_name().unwrap().as_str();
+    if let Err(err) = watcher.register_status_notifier_host(name).await {
+        eprintln!("Failed to register status notifier host: {err}");
+    }
+    match watcher.registered_status_notifier_items().await {
+        Ok(items) => {
+            for item in items {
+                events.push(status_notifier_item(connection.clone(), item).await);
+            }
+        }
+        Err(err) => events.push(Event::Error(err.to_string())),
+    }
+    events
 }
 
 async fn item_registered(connection: zbus::Connection, evt: StatusNotifierItemRegistered) -> Event {

@@ -13,6 +13,10 @@ use cosmic::{
 };
 use std::path::{Path, PathBuf};
 
+/// WMDE: the tallest a tray menu gets before it scrolls. The applet does not know the height of
+/// the screen, and this fits under a 768 px screen with the panel on it.
+const MAX_MENU_HEIGHT: f32 = 640.0;
+
 use crate::subscriptions::status_notifier_item::{IconUpdate, Layout, StatusNotifierItem};
 
 #[derive(Clone, Debug)]
@@ -162,7 +166,13 @@ impl State {
 
     pub fn popup_view(&self) -> cosmic::Element<'_, Msg> {
         if let Some(layout) = self.layout.as_ref() {
-            layout_view(layout, self.expanded)
+            // WMDE: a long menu scrolls instead of running off the screen.
+            cosmic::widget::container(
+                cosmic::widget::scrollable(layout_view(layout, self.expanded))
+                    .height(iced::Length::Shrink),
+            )
+            .max_height(MAX_MENU_HEIGHT)
+            .into()
         } else {
             iced::widget::text("").into()
         }
@@ -220,7 +230,24 @@ fn layout_view(layout: &Layout, expanded: Option<i32>) -> cosmic::Element<'_, Ms
             let is_submenu = i.children_display() == Some("submenu");
             let is_expanded = expanded == Some(i.id());
 
-            let text = iced::widget::text(label).width(iced::Length::Fill);
+            let mut text = iced::widget::text(label).width(iced::Length::Fill);
+            // WMDE: `menu_item` wraps the row in a container, which drops the text color of the
+            // disabled button style, so a disabled item sets it itself.
+            if !i.enabled() {
+                text = text.class(cosmic::theme::Text::Custom(|theme| {
+                    iced::widget::text::Style {
+                        color: Some(
+                            theme
+                                .cosmic()
+                                .background(theme.transparent)
+                                .component
+                                .on_disabled
+                                .into(),
+                        ),
+                        ..Default::default()
+                    }
+                }));
+            }
 
             // Leading column as in the Windows menu: a check mark takes the icon's place
             let size = f32::from(menu::ICON_SIZE);
