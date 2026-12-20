@@ -20,7 +20,7 @@ license=('GPL-3.0-only')
 # declares the same dependency); this one keeps the applets standing on their own.
 # upower: the battery applet's charge level and power source; without it the applet never
 # hears about a battery.
-depends=('glibc' 'gcc-libs' 'wayland' 'libxkbcommon' 'libpulse' 'pipewire' 'noto-fonts'
+depends=('glibc' 'gcc-libs' 'wayland' 'libxkbcommon' 'pipewire' 'noto-fonts'
          'upower')
 # Not a hard dependency: without it a click on the system monitor does nothing,
 # which is the same as turning that setting off.
