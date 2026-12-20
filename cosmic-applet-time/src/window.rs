@@ -40,6 +40,7 @@ use cosmic::applet::token::subscription::{
 use icu::{
     datetime::{
         DateTimeFormatter, DateTimeFormatterPreferences, fieldsets,
+        fieldsets::enums::CompositeDateTimeFieldSet,
         input::{Date as IcuDate, DateTime, Time},
         options::TimePrecision,
     },
@@ -91,6 +92,62 @@ pub struct Window {
     config: TimeAppletConfig,
     show_seconds_tx: watch::Sender<bool>,
     locale: Locale,
+    formatters: PanelFormatters,
+}
+
+/// WMDE: the formatters of the panel button, made for the locale and the clock settings
+/// instead of on every tick.
+struct PanelFormatters {
+    /// The one line of a horizontal panel.
+    line: DateTimeFormatter<CompositeDateTimeFieldSet>,
+    /// The date and the time stacked on a vertical panel.
+    date: DateTimeFormatter<CompositeDateTimeFieldSet>,
+    time: DateTimeFormatter<CompositeDateTimeFieldSet>,
+}
+
+impl PanelFormatters {
+    fn new(locale: &Locale, config: &TimeAppletConfig) -> Self {
+        let mut prefs = DateTimeFormatterPreferences::from(locale.clone());
+        prefs.hour_cycle = Some(if config.military_time {
+            HourCycle::H23
+        } else {
+            HourCycle::H12
+        });
+        let precision = if config.show_seconds {
+            TimePrecision::Second
+        } else {
+            TimePrecision::Minute
+        };
+
+        let line = if config.show_date_in_top_panel {
+            if config.show_weekday {
+                let fs = fieldsets::MDET::medium().with_time_precision(precision);
+                DateTimeFormatter::try_new(prefs, fs)
+                    .unwrap()
+                    .cast_into_fset()
+            } else {
+                let fs = fieldsets::MDT::medium().with_time_precision(precision);
+                DateTimeFormatter::try_new(prefs, fs)
+                    .unwrap()
+                    .cast_into_fset()
+            }
+        } else {
+            let fs = fieldsets::T::medium().with_time_precision(precision);
+            DateTimeFormatter::try_new(prefs, fs)
+                .unwrap()
+                .cast_into_fset()
+        };
+        let date = DateTimeFormatter::try_new(prefs, fieldsets::MD::medium())
+            .unwrap()
+            .cast_into_fset();
+        let time = DateTimeFormatter::try_new(
+            prefs,
+            fieldsets::T::medium().with_time_precision(precision),
+        )
+        .unwrap()
+        .cast_into_fset();
+        Self { line, date, time }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -199,18 +256,9 @@ impl Window {
             let mut elements = Vec::new();
             let date = self.now.date();
             let datetime = self.create_datetime(&date);
-            let mut prefs = DateTimeFormatterPreferences::from(self.locale.clone());
-            prefs.hour_cycle = Some(if self.config.military_time {
-                HourCycle::H23
-            } else {
-                HourCycle::H12
-            });
 
             if self.config.show_date_in_top_panel {
-                let formatted_date = DateTimeFormatter::try_new(prefs, fieldsets::MD::medium())
-                    .unwrap()
-                    .format(&datetime)
-                    .to_string();
+                let formatted_date = self.formatters.date.format(&datetime).to_string();
 
                 for p in formatted_date.split_whitespace() {
                     elements.push(self.core.applet.text(p.to_owned()).into());
@@ -221,14 +269,7 @@ impl Window {
                         .into(),
                 );
             }
-            let mut fs = fieldsets::T::medium();
-            if !self.config.show_seconds {
-                fs = fs.with_time_precision(TimePrecision::Minute);
-            }
-            let formatted_time = DateTimeFormatter::try_new(prefs, fs)
-                .unwrap()
-                .format(&datetime)
-                .to_string();
+            let formatted_time = self.formatters.time.format(&datetime).to_string();
 
             // todo: split using formatToParts when it is implemented
             // https://github.com/unicode-org/icu4x/issues/4936#issuecomment-2128812667
@@ -261,43 +302,7 @@ impl Window {
             strftime
         } else {
             let datetime = self.create_datetime(&self.now.date());
-            let mut prefs = DateTimeFormatterPreferences::from(self.locale.clone());
-            prefs.hour_cycle = Some(if self.config.military_time {
-                HourCycle::H23
-            } else {
-                HourCycle::H12
-            });
-
-            if self.config.show_date_in_top_panel {
-                if self.config.show_weekday {
-                    let mut fs = fieldsets::MDET::medium();
-                    if !self.config.show_seconds {
-                        fs = fs.with_time_precision(TimePrecision::Minute);
-                    }
-                    DateTimeFormatter::try_new(prefs, fs)
-                        .unwrap()
-                        .format(&datetime)
-                        .to_string()
-                } else {
-                    let mut fs = fieldsets::MDT::medium();
-                    if !self.config.show_seconds {
-                        fs = fs.with_time_precision(TimePrecision::Minute);
-                    }
-                    DateTimeFormatter::try_new(prefs, fs)
-                        .unwrap()
-                        .format(&datetime)
-                        .to_string()
-                }
-            } else {
-                let mut fs = fieldsets::T::medium();
-                if !self.config.show_seconds {
-                    fs = fs.with_time_precision(TimePrecision::Minute);
-                }
-                DateTimeFormatter::try_new(prefs, fs)
-                    .unwrap()
-                    .format(&datetime)
-                    .to_string()
-            }
+            self.formatters.line.format(&datetime).to_string()
         };
 
         Element::from(
@@ -341,6 +346,7 @@ impl cosmic::Application for Window {
 
     fn init(core: app::Core, _flags: Self::Flags) -> (Self, app::Task<Self::Message>) {
         let locale = get_system_locale();
+        let formatters = PanelFormatters::new(&locale, &TimeAppletConfig::default());
         let now = Zoned::now();
         // get today's date for highlighting purposes
         let today = now.date();
@@ -362,6 +368,7 @@ impl cosmic::Application for Window {
                 config: TimeAppletConfig::default(),
                 show_seconds_tx,
                 locale,
+                formatters,
             },
             Task::none(),
         )
@@ -679,6 +686,7 @@ impl cosmic::Application for Window {
                     }
                 });
                 self.config = c;
+                self.formatters = PanelFormatters::new(&self.locale, &self.config);
                 Task::none()
             }
             Message::TimezoneUpdate(timezone) => {
