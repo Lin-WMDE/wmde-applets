@@ -1511,6 +1511,7 @@ impl cosmic::Application for CosmicAppList {
                             }
                         }
                         ToplevelUpdate::Remove(handle) => {
+                            let buttons = self.active_list.len() + self.pinned_list.len();
                             for t in self
                                 .active_list
                                 .iter_mut()
@@ -1526,6 +1527,15 @@ impl cosmic::Application for CosmicAppList {
                             self.pinned_list.retain(|t| {
                                 !t.toplevels.is_empty() || has_entry(entries, &t.original_app_id)
                             });
+                            // WMDE: a button that leaves the list under the pointer gets no exit,
+                            // and its tooltip would stay on screen, over whatever comes there.
+                            let close_tooltip = (self.active_list.len() + self.pinned_list.len()
+                                < buttons)
+                                .then(|| {
+                                    cosmic::task::message(cosmic::Action::Surface(
+                                        surface::Action::DestroyTooltipPopup,
+                                    ))
+                                });
 
                             if let Some(popup) = &mut self.popup
                                 && popup.popup_type == PopupType::ToplevelList
@@ -1538,8 +1548,13 @@ impl cosmic::Application for CosmicAppList {
                                 if popup.dock_item.toplevels.is_empty() {
                                     let id = popup.id;
                                     self.popup = None;
-                                    return destroy_popup(id);
+                                    return Task::batch(
+                                        close_tooltip.into_iter().chain([destroy_popup(id)]),
+                                    );
                                 }
+                            }
+                            if let Some(task) = close_tooltip {
+                                return task;
                             }
                         }
                         ToplevelUpdate::Update(info) => {
