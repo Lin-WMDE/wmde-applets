@@ -708,6 +708,11 @@ fn find_desktop_entries<'a>(
     })
 }
 
+/// WMDE: whether the favorite `id` still has a desktop entry.
+fn has_entry(entries: &[DesktopEntry], id: &str) -> bool {
+    fde::find_app_by_id(entries, Ascii::new(id)).is_some()
+}
+
 #[inline]
 /// WMDE: puts the entry read anew into `item`, looked up as when the item was made. An entry
 /// rewritten in place keeps its id, so without this a button shows the old name and icon until
@@ -789,12 +794,53 @@ impl CosmicAppList {
     fn update_pinned_list(&mut self) {
         self.pinned_list = find_desktop_entries(&self.desktop_entries, &self.config.favorites)
             .zip(&self.config.favorites)
+            .filter(|(_, id)| has_entry(&self.desktop_entries, id))
             .enumerate()
             .map(|(pinned_ctr, (e, original_id))| DockItem {
                 id: pinned_ctr as u32,
                 toplevels: Vec::new(),
                 desktop_info: Arc::new(e),
                 original_app_id: original_id.clone(),
+            })
+            .collect();
+    }
+
+    /// The pinned items from the favorites, each with its running windows. A favorite whose
+    /// program was removed has no desktop entry: it is left out while none of its windows is
+    /// open, stays in the config, and comes back with its entry.
+    fn rebuild_pinned_list(&mut self) {
+        // drain to active list
+        for item in self.pinned_list.drain(..) {
+            if !item.toplevels.is_empty() {
+                self.active_list.push(item);
+            }
+        }
+
+        // pull back configured items into the favorites list
+        self.pinned_list = find_desktop_entries(&self.desktop_entries, &self.config.favorites)
+            .zip(&self.config.favorites)
+            .filter_map(|(de, original_id)| {
+                if let Some(p) = self
+                    .active_list
+                    .iter()
+                    // match using heuristic id
+                    .position(|dock_item| dock_item.desktop_info.id() == de.id())
+                {
+                    let mut d = self.active_list.remove(p);
+                    // but use the id from the config
+                    d.original_app_id.clone_from(original_id);
+                    Some(d)
+                } else if has_entry(&self.desktop_entries, original_id) {
+                    self.item_ctr += 1;
+                    Some(DockItem {
+                        id: self.item_ctr,
+                        toplevels: Vec::new(),
+                        desktop_info: Arc::new(de),
+                        original_app_id: original_id.clone(),
+                    })
+                } else {
+                    None
+                }
             })
             .collect();
     }
@@ -1474,6 +1520,12 @@ impl cosmic::Application for CosmicAppList {
                                     .retain(|(info, _)| info.foreign_toplevel != handle);
                             }
                             self.active_list.retain(|t| !t.toplevels.is_empty());
+                            // WMDE: a pinned program removed while it ran leaves with its last
+                            // window.
+                            let entries = &self.desktop_entries;
+                            self.pinned_list.retain(|t| {
+                                !t.toplevels.is_empty() || has_entry(entries, &t.original_app_id)
+                            });
 
                             if let Some(popup) = &mut self.popup
                                 && popup.popup_type == PopupType::ToplevelList
@@ -1641,39 +1693,7 @@ impl cosmic::Application for CosmicAppList {
             }
             Message::ConfigUpdated(config) => {
                 self.config = config;
-                // drain to active list
-                for item in self.pinned_list.drain(..) {
-                    if !item.toplevels.is_empty() {
-                        self.active_list.push(item);
-                    }
-                }
-
-                // pull back configured items into the favorites list
-                self.pinned_list =
-                    find_desktop_entries(&self.desktop_entries, &self.config.favorites)
-                        .zip(&self.config.favorites)
-                        .map(|(de, original_id)| {
-                            if let Some(p) = self
-                                .active_list
-                                .iter()
-                                // match using heuristic id
-                                .position(|dock_item| dock_item.desktop_info.id() == de.id())
-                            {
-                                let mut d = self.active_list.remove(p);
-                                // but use the id from the config
-                                d.original_app_id.clone_from(original_id);
-                                d
-                            } else {
-                                self.item_ctr += 1;
-                                DockItem {
-                                    id: self.item_ctr,
-                                    toplevels: Vec::new(),
-                                    desktop_info: Arc::new(de),
-                                    original_app_id: original_id.clone(),
-                                }
-                            }
-                        })
-                        .collect();
+                self.rebuild_pinned_list();
             }
             Message::DesktopEntriesChanged => {
                 self.update_desktop_entries();
@@ -1685,6 +1705,8 @@ impl cosmic::Application for CosmicAppList {
                 {
                     refresh_desktop_info(&self.desktop_entries, item);
                 }
+                // WMDE: a removed program leaves the pinned buttons, a reinstalled one comes back.
+                self.rebuild_pinned_list();
             }
             Message::CloseRequested(id) => {
                 if Some(id) == self.popup.as_ref().map(|p| p.id) {
