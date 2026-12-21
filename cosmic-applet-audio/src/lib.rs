@@ -37,6 +37,7 @@ use futures::SinkExt;
 use mpris_subscription::{MprisRequest, MprisUpdate};
 use mpris2_zbus::player::PlaybackStatus;
 use std::{
+    rc::Rc,
     sync::{
         Arc,
         atomic::{self, AtomicU32},
@@ -901,6 +902,7 @@ impl cosmic::Application for Audio {
                         None => fl!("no-device"),
                     },
                     &self.model.sinks.sorted_display,
+                    self.model.sinks.active(),
                     Message::OutputToggle,
                     Message::SetDefaultSink,
                 ),
@@ -912,6 +914,7 @@ impl cosmic::Application for Audio {
                         None => fl!("no-device"),
                     },
                     &self.model.sources.sorted_display,
+                    self.model.sources.active(),
                     Message::InputToggle,
                     Message::SetDefaultSource,
                 )
@@ -1033,11 +1036,17 @@ impl cosmic::Application for Audio {
     }
 }
 
+/// WMDE: size of the check mark at the device in use, as in a choice list.
+const DEVICE_MARK_SIZE: u16 = 16;
+/// WMDE: gap between the check mark column and the device name.
+const DEVICE_MARK_GAP: f32 = 8.0;
+
 fn revealer<'a>(
     open: bool,
     title: String,
     selected: String,
     devices: &'a [Arc<str>],
+    active: Option<usize>,
     toggle: Message,
     mut change: impl FnMut(usize) -> Message + 'static,
 ) -> widget::Column<'a, Message, crate::Theme, Renderer> {
@@ -1045,12 +1054,32 @@ fn revealer<'a>(
         devices.iter().enumerate().fold(
             column![revealer_head(open, title, selected, toggle)].width(Length::Fill),
             move |col, (id, name)| {
+                // WMDE: the device in use carries the check mark of a choice list, in a
+                // column of its own before the name; the name stays 48 from the edge.
+                let mark: Element<'a, Message> = if active == Some(id) {
+                    icon::from_name("object-select-symbolic")
+                        .size(DEVICE_MARK_SIZE)
+                        .icon()
+                        .class(theme::Svg::Custom(Rc::new(|theme| widget::svg::Style {
+                            color: Some(theme.cosmic().accent_text_color().into()),
+                        })))
+                        .into()
+                } else {
+                    space::horizontal()
+                        .width(Length::Fixed(f32::from(DEVICE_MARK_SIZE)))
+                        .into()
+                };
                 col.push(
-                    text::body(name.as_ref())
+                    row![mark, text::body(name.as_ref())]
+                        .spacing(DEVICE_MARK_GAP)
+                        .align_y(Alignment::Center)
                         .apply(menu_button)
                         .on_press(change(id))
                         .width(Length::Fill)
-                        .padding([8, 48]),
+                        .padding(
+                            iced::Padding::from([8, 48])
+                                .left(48.0 - f32::from(DEVICE_MARK_SIZE) - DEVICE_MARK_GAP),
+                        ),
                 )
             },
         )
