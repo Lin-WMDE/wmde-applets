@@ -735,6 +735,9 @@ impl cosmic::Application for Audio {
                 .clamp(0.0, self.max_sink_volume as f64);
             Message::SetSinkVolumeScroll(new_volume as u32)
         });
+        // WMDE: a click of the wheel mutes and unmutes. Mute is a flag of its own in PipeWire,
+        // so unmuting brings back the volume there was.
+        let btn = btn.on_middle_press(Message::ToggleSinkMute);
 
         // WMDE: the speaker glyph says nothing about what it is, and it also swallows the
         // scroll wheel to change the volume, which nothing announces either.

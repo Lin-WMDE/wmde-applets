@@ -14,6 +14,7 @@ use cosmic::iced::core::{
 pub struct MouseArea<'a, Message, Theme = crate::Theme, Renderer = crate::Renderer> {
     content: Element<'a, Message, Theme, Renderer>,
     on_mouse_wheel: Option<Box<dyn Fn(mouse::ScrollDelta) -> Message + 'a>>,
+    on_middle_press: Option<Message>,
 }
 
 impl<'a, Message, Theme, Renderer> MouseArea<'a, Message, Theme, Renderer> {
@@ -21,6 +22,13 @@ impl<'a, Message, Theme, Renderer> MouseArea<'a, Message, Theme, Renderer> {
     /// The message to emit when the mouse wheel is released.
     pub fn on_mouse_wheel(mut self, message: impl Fn(mouse::ScrollDelta) -> Message + 'a) -> Self {
         self.on_mouse_wheel = Some(Box::new(message));
+        self
+    }
+
+    #[must_use]
+    /// WMDE: the message to emit when the middle button, the wheel, is pressed.
+    pub fn on_middle_press(mut self, message: Message) -> Self {
+        self.on_middle_press = Some(message);
         self
     }
 }
@@ -35,6 +43,7 @@ impl<'a, Message, Theme, Renderer> MouseArea<'a, Message, Theme, Renderer> {
         MouseArea {
             content: content.into(),
             on_mouse_wheel: None,
+            on_middle_press: None,
         }
     }
 }
@@ -225,6 +234,13 @@ fn update<Message: Clone, Theme, Renderer>(
         && let Event::Mouse(mouse::Event::WheelScrolled { delta }) = event
     {
         shell.publish((message)(*delta));
+        shell.capture_event();
+    }
+
+    if let Some(message) = widget.on_middle_press.as_ref()
+        && let Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Middle)) = event
+    {
+        shell.publish(message.clone());
         shell.capture_event();
     }
 }
