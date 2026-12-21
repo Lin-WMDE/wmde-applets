@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use cosmic_settings_audio_client::{self as audio_client, Availability, RouteInfo};
+use cosmic_settings_audio_client::{self as audio_client, Availability, NodeInfo, RouteInfo};
 use intmap::IntMap;
 
 pub type DeviceId = u32;
@@ -160,7 +160,7 @@ impl Model {
                 if node.is_sink {
                     let pos = if let Some(pos) = self.sinks.id.iter().position(|&id| id == node_id)
                     {
-                        self.sinks.description[pos] = self.translate(&node.description);
+                        self.sinks.description[pos] = self.translate(shown_label(&node));
                         self.sinks.name[pos] = node.name;
                         self.sinks.card_profile_device[pos] = node.card_profile_device;
                         pos
@@ -168,7 +168,7 @@ impl Model {
                         self.sinks.display.push(Arc::default());
                         self.sinks
                             .description
-                            .push(self.translate(&node.description));
+                            .push(self.translate(shown_label(&node)));
                         self.sinks.id.push(node_id);
                         self.sinks.volume.push(0);
                         self.sinks.balance.push(None);
@@ -222,14 +222,14 @@ impl Model {
                 } else {
                     let pos =
                         if let Some(pos) = self.sources.id.iter().position(|&id| id == node_id) {
-                            self.sources.description[pos] = self.translate(&node.description);
+                            self.sources.description[pos] = self.translate(shown_label(&node));
                             self.sources.name[pos] = node.name;
                             self.sources.card_profile_device[pos] = node.card_profile_device;
                             pos
                         } else {
                             self.sources
                                 .description
-                                .push(self.translate(&node.description));
+                                .push(self.translate(shown_label(&node)));
                             self.sources.display.push(Arc::default());
                             self.sources.id.push(node_id);
                             self.sources.volume.push(0);
@@ -406,6 +406,16 @@ fn input_route(routes: Option<&Vec<RouteInfo>>, card_profile_device: u32) -> Inp
     }
 }
 
+/// WMDE: the audio server's label, which numbers identical devices (`2- USB Audio Device`),
+/// or the description from a server that sends no label.
+fn shown_label(node: &NodeInfo) -> &str {
+    if node.label.is_empty() {
+        &node.description
+    } else {
+        &node.label
+    }
+}
+
 fn node_name(route: &str, node: &str) -> Arc<str> {
     if route.is_empty() {
         node.to_owned()
@@ -426,6 +436,32 @@ mod tests {
             availability,
             ..RouteInfo::default()
         }
+    }
+
+    fn output(label: &str) -> audio_client::Event {
+        audio_client::Event::Node(
+            1,
+            NodeInfo {
+                name: String::new(),
+                description: "Loopback".into(),
+                device_profile_description: String::new(),
+                device_id: None,
+                card_profile_device: None,
+                is_sink: true,
+                label: label.into(),
+            },
+        )
+    }
+
+    /// The audio server sends the node again when a twin comes or goes.
+    #[test]
+    fn a_new_label_renames_the_row() {
+        let mut model = Model::default();
+        model.update(output(""));
+        assert_eq!(&*model.sinks.sorted_display[0], "Loopback");
+        model.update(output("2- Loopback"));
+        assert_eq!(model.sinks.sorted_display.len(), 1);
+        assert_eq!(&*model.sinks.sorted_display[0], "2- Loopback");
     }
 
     fn is_route(found: InputRoute<'_>, route: &RouteInfo) -> bool {
