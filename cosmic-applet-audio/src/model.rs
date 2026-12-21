@@ -29,6 +29,8 @@ pub struct Nodes {
     pub balance: Vec<Option<f32>>,
     pub card_profile_device: Vec<Option<u32>>,
     pub description: Vec<String>,
+    /// WMDE: the number the label puts before the description, 1 without one.
+    pub number: Vec<u32>,
     pub devices: Vec<Option<NodeId>>,
     pub display: Vec<Arc<str>>,
     pub mute: Vec<bool>,
@@ -54,7 +56,11 @@ impl Nodes {
             .enumerate()
             .map(|(index, display)| (index as u16, display))
             .collect::<Vec<_>>();
-        enumerated_displays.sort_by_key(|v| v.1.clone());
+        // WMDE: twins stand together, the one without a number first.
+        enumerated_displays.sort_by_cached_key(|(index, display)| {
+            let index = *index as usize;
+            sort_key(display, &self.description[index], self.number[index])
+        });
         let (indexes, displays): (Vec<_>, Vec<_>) = enumerated_displays.into_iter().unzip();
         self.sorted_display = displays.into_boxed_slice();
         self.sorted_index = indexes.into_boxed_slice();
@@ -67,6 +73,7 @@ impl Nodes {
         self.balance.remove(pos);
         self.card_profile_device.remove(pos);
         self.description.remove(pos);
+        self.number.remove(pos);
         self.devices.remove(pos);
         self.display.remove(pos);
         self.mute.remove(pos);
@@ -161,6 +168,7 @@ impl Model {
                     let pos = if let Some(pos) = self.sinks.id.iter().position(|&id| id == node_id)
                     {
                         self.sinks.description[pos] = self.translate(shown_label(&node));
+                        self.sinks.number[pos] = twin_number(&node);
                         self.sinks.name[pos] = node.name;
                         self.sinks.card_profile_device[pos] = node.card_profile_device;
                         pos
@@ -169,6 +177,7 @@ impl Model {
                         self.sinks
                             .description
                             .push(self.translate(shown_label(&node)));
+                        self.sinks.number.push(twin_number(&node));
                         self.sinks.id.push(node_id);
                         self.sinks.volume.push(0);
                         self.sinks.balance.push(None);
@@ -223,6 +232,7 @@ impl Model {
                     let pos =
                         if let Some(pos) = self.sources.id.iter().position(|&id| id == node_id) {
                             self.sources.description[pos] = self.translate(shown_label(&node));
+                            self.sources.number[pos] = twin_number(&node);
                             self.sources.name[pos] = node.name;
                             self.sources.card_profile_device[pos] = node.card_profile_device;
                             pos
@@ -230,6 +240,7 @@ impl Model {
                             self.sources
                                 .description
                                 .push(self.translate(shown_label(&node)));
+                            self.sources.number.push(twin_number(&node));
                             self.sources.display.push(Arc::default());
                             self.sources.id.push(node_id);
                             self.sources.volume.push(0);
@@ -416,6 +427,28 @@ fn shown_label(node: &NodeInfo) -> &str {
     }
 }
 
+/// WMDE: the number in the label of a twin (`2- USB Audio Device`), 1 for the first one.
+fn twin_number(node: &NodeInfo) -> u32 {
+    node.label
+        .strip_suffix(node.description.as_str())
+        .and_then(|number| number.strip_suffix("- "))
+        .and_then(|number| number.parse().ok())
+        .unwrap_or(1)
+}
+
+/// WMDE: a row sorts by its text without the number of a twin, then by that number.
+/// `description` is the end of `display`, after the route.
+fn sort_key(display: &str, description: &str, number: u32) -> (String, u32) {
+    let unnumbered = display.strip_suffix(description).and_then(|route| {
+        let name = description.strip_prefix(&format!("{number}- "))?;
+        Some([route, name].concat())
+    });
+    match unnumbered {
+        Some(text) if number > 1 => (text, number),
+        _ => (display.to_owned(), number),
+    }
+}
+
 fn node_name(route: &str, node: &str) -> Arc<str> {
     if route.is_empty() {
         node.to_owned()
@@ -438,13 +471,14 @@ mod tests {
         }
     }
 
-    fn output(label: &str) -> audio_client::Event {
+    /// An output without a card: its row is the profile, then the label.
+    fn output(id: u32, profile: &str, description: &str, label: &str) -> audio_client::Event {
         audio_client::Event::Node(
-            1,
+            id,
             NodeInfo {
                 name: String::new(),
-                description: "Loopback".into(),
-                device_profile_description: String::new(),
+                description: description.into(),
+                device_profile_description: profile.into(),
                 device_id: None,
                 card_profile_device: None,
                 is_sink: true,
@@ -453,13 +487,65 @@ mod tests {
         )
     }
 
+    /// The outputs of the sound bench, and enough twins to tell 2 from 10.
+    #[test]
+    fn twins_stand_together_in_the_order_of_their_numbers() {
+        const USB: &str = "USB Audio Device";
+        let mut model = Model::default();
+        for (id, profile, description, label) in [
+            (1, "", USB, "10- USB Audio Device"),
+            (2, "Analog Output", "Loopback", "2- Loopback"),
+            (3, "", USB, "2- USB Audio Device"),
+            (4, "", "Dock Headphones", "Dock Headphones"),
+            (5, "Analog Output", "Loopback", "Loopback"),
+            (6, "", USB, USB),
+            (7, "Analog Output / Speaker", "Built-in Audio", ""),
+        ] {
+            model.update(output(id, profile, description, label));
+        }
+        let rows: Vec<&str> = model
+            .sinks
+            .sorted_display
+            .iter()
+            .map(|row| &**row)
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                "Analog Output - Loopback",
+                "Analog Output - 2- Loopback",
+                "Analog Output / Speaker - Built-in Audio",
+                "Dock Headphones",
+                "USB Audio Device",
+                "2- USB Audio Device",
+                "10- USB Audio Device",
+            ]
+        );
+        let ids: Vec<u32> = model
+            .sinks
+            .sorted_index
+            .iter()
+            .map(|&index| model.sinks.id[index as usize])
+            .collect();
+        assert_eq!(ids, [5, 2, 7, 4, 6, 3, 1]);
+    }
+
+    /// A name that starts like a number is no twin.
+    #[test]
+    fn only_the_label_numbers_a_twin() {
+        assert_eq!(
+            sort_key("2- Channel DAC", "2- Channel DAC", 1),
+            ("2- Channel DAC".to_owned(), 1)
+        );
+    }
+
     /// The audio server sends the node again when a twin comes or goes.
     #[test]
     fn a_new_label_renames_the_row() {
         let mut model = Model::default();
-        model.update(output(""));
+        model.update(output(1, "", "Loopback", ""));
         assert_eq!(&*model.sinks.sorted_display[0], "Loopback");
-        model.update(output("2- Loopback"));
+        model.update(output(1, "", "Loopback", "2- Loopback"));
         assert_eq!(model.sinks.sorted_display.len(), 1);
         assert_eq!(&*model.sinks.sorted_display[0], "2- Loopback");
     }
