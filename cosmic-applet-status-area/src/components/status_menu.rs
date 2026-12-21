@@ -30,7 +30,8 @@ pub enum Msg {
 pub struct State {
     pub item: StatusNotifierItem,
     layout: Option<Layout>,
-    expanded: Option<i32>,
+    /// WMDE: the open submenus from the top one down, one on each level.
+    expanded: Vec<i32>,
     // TODO handle icon with multiple sizes?
     icon_handle: icon::Handle,
     icon_theme_path: Option<PathBuf>,
@@ -43,7 +44,7 @@ impl State {
             Self {
                 item,
                 layout: None,
-                expanded: None,
+                expanded: Vec::new(),
                 icon_handle: icon::from_name("application-default")
                     .prefer_svg(true)
                     .handle(),
@@ -143,11 +144,9 @@ impl State {
                     let _ = menu_proxy.event(id, "clicked", &0.into(), 0).await;
                 });
                 if is_submenu {
-                    self.expanded = if self.expanded.is_none() {
-                        Some(id)
-                    } else {
-                        None
-                    };
+                    if let Some(layout) = &self.layout {
+                        toggle_submenu(&mut self.expanded, layout, id);
+                    }
                 } else {
                     // TODO: Close menu?
                 }
@@ -168,7 +167,7 @@ impl State {
         if let Some(layout) = self.layout.as_ref() {
             // WMDE: a long menu scrolls instead of running off the screen.
             cosmic::widget::container(
-                cosmic::widget::scrollable(layout_view(layout, self.expanded))
+                cosmic::widget::scrollable(layout_view(layout, &self.expanded))
                     .height(iced::Length::Shrink),
             )
             .max_height(MAX_MENU_HEIGHT)
@@ -208,7 +207,28 @@ impl State {
     }
 }
 
-fn layout_view(layout: &Layout, expanded: Option<i32>) -> cosmic::Element<'_, Msg> {
+/// WMDE: closes the submenu `id` with everything open inside it, or opens it and leaves open
+/// only the submenus it is in.
+fn toggle_submenu(expanded: &mut Vec<i32>, layout: &Layout, id: i32) {
+    if let Some(depth) = expanded.iter().position(|open| *open == id) {
+        expanded.truncate(depth);
+    } else if let Some(path) = path_to(layout, id) {
+        *expanded = path;
+    }
+}
+
+/// The items to go through from the top of the menu to `id`, `id` included.
+fn path_to(layout: &Layout, id: i32) -> Option<Vec<i32>> {
+    layout.children().iter().find_map(|item| {
+        let mut path = vec![item.id()];
+        if item.id() != id {
+            path.extend(path_to(item, id)?);
+        }
+        Some(path)
+    })
+}
+
+fn layout_view<'a>(layout: &'a Layout, expanded: &[i32]) -> cosmic::Element<'a, Msg> {
     iced::widget::column(layout.children().iter().filter_map(|i| {
         if !i.visible() {
             None
@@ -228,7 +248,7 @@ fn layout_view(layout: &Layout, expanded: Option<i32>) -> cosmic::Element<'_, Ms
                 .collect::<String>();
 
             let is_submenu = i.children_display() == Some("submenu");
-            let is_expanded = expanded == Some(i.id());
+            let is_expanded = expanded.contains(&i.id());
 
             let mut text = iced::widget::text(label).width(iced::Length::Fill);
             // WMDE: `menu_item` wraps the row in a container, which drops the text color of the
@@ -297,8 +317,7 @@ fn layout_view(layout: &Layout, expanded: Option<i32>) -> cosmic::Element<'_, Ms
                 Some(
                     iced::widget::column![
                         button,
-                        // XXX nested
-                        iced::widget::container(layout_view(i, None)).padding(iced::Padding {
+                        iced::widget::container(layout_view(i, expanded)).padding(iced::Padding {
                             left: 12.,
                             ..iced::Padding::ZERO
                         })
@@ -321,4 +340,70 @@ fn row_button(content: Vec<cosmic::Element<Msg>>) -> cosmic::widget::Button<Msg>
             .align_y(iced::Alignment::Center)
             .width(iced::Length::Fill),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 1 is a plain item; 2 holds 3 and 4, 4 holds 5, 5 holds 6; 7 holds 8.
+    fn menu() -> Layout {
+        let item = Layout::with_children;
+        item(
+            0,
+            vec![
+                item(1, vec![]),
+                item(
+                    2,
+                    vec![
+                        item(3, vec![]),
+                        item(4, vec![item(5, vec![item(6, vec![])])]),
+                    ],
+                ),
+                item(7, vec![item(8, vec![])]),
+            ],
+        )
+    }
+
+    fn click(expanded: &mut Vec<i32>, ids: &[i32]) {
+        for id in ids {
+            toggle_submenu(expanded, &menu(), *id);
+        }
+    }
+
+    #[test]
+    fn a_submenu_opens_inside_an_open_one() {
+        let mut expanded = Vec::new();
+        click(&mut expanded, &[2]);
+        assert_eq!(expanded, [2]);
+        click(&mut expanded, &[4]);
+        assert_eq!(expanded, [2, 4]);
+        click(&mut expanded, &[5]);
+        assert_eq!(expanded, [2, 4, 5]);
+    }
+
+    #[test]
+    fn closing_a_submenu_closes_what_is_inside_it() {
+        let mut expanded = Vec::new();
+        click(&mut expanded, &[2, 4, 5, 4]);
+        assert_eq!(expanded, [2]);
+        click(&mut expanded, &[4]);
+        assert_eq!(expanded, [2, 4]);
+        click(&mut expanded, &[2]);
+        assert!(expanded.is_empty());
+    }
+
+    #[test]
+    fn opening_a_neighbour_closes_the_open_branch() {
+        let mut expanded = Vec::new();
+        click(&mut expanded, &[2, 4, 7]);
+        assert_eq!(expanded, [7]);
+    }
+
+    #[test]
+    fn an_item_that_is_gone_changes_nothing() {
+        let mut expanded = Vec::new();
+        click(&mut expanded, &[2, 99]);
+        assert_eq!(expanded, [2]);
+    }
 }

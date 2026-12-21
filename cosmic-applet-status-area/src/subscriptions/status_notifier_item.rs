@@ -266,7 +266,7 @@ impl Type for Layout {
     const SIGNATURE: &Signature = <(i32, FxHashMap<String, Variant>, Vec<Variant>)>::SIGNATURE;
 }
 
-#[derive(Clone, Debug, DeserializeDict)]
+#[derive(Clone, Debug, Default, DeserializeDict)]
 pub struct LayoutProps {
     #[zvariant(rename = "accessible-desc")]
     accessible_desc: Option<String>,
@@ -298,6 +298,11 @@ impl Type for LayoutProps {
 
 #[allow(dead_code)]
 impl Layout {
+    #[cfg(test)]
+    pub fn with_children(id: i32, children: Vec<Self>) -> Self {
+        Self(id, LayoutProps::default(), children)
+    }
+
     pub fn id(&self) -> i32 {
         self.0
     }
