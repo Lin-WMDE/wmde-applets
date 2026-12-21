@@ -243,33 +243,23 @@ impl Model {
                             self.sources.id.len() - 1
                         };
 
-                    if let Some(name) = node
-                        .device_id
-                        .zip(node.card_profile_device)
-                        .map(|(device_id, node_card_profile_device)| {
-                            let routes = self.device_routes.get(device_id)?;
-                            for route in routes {
-                                if route.is_sink || matches!(route.availability, Availability::No) {
-                                    continue;
-                                }
+                    let name = match node.device_id.zip(node.card_profile_device).map(
+                        |(device_id, card_profile_device)| {
+                            input_route(self.device_routes.get(device_id), card_profile_device)
+                        },
+                    ) {
+                        Some(InputRoute::Unplugged) => None,
+                        Some(InputRoute::Route(route)) => Some(node_name(
+                            &self.translate(&route.description),
+                            &self.sources.description[pos],
+                        )),
+                        Some(InputRoute::None) | None => Some(node_name(
+                            &node.device_profile_description,
+                            &self.sources.description[pos],
+                        )),
+                    };
 
-                                if route.devices.contains(&node_card_profile_device) {
-                                    return Some(node_name(
-                                        &self.translate(&route.description),
-                                        &self.sources.description[pos],
-                                    ));
-                                }
-                            }
-
-                            None
-                        })
-                        .unwrap_or_else(|| {
-                            Some(node_name(
-                                &node.device_profile_description,
-                                &self.sources.description[pos],
-                            ))
-                        })
-                    {
+                    if let Some(name) = name {
                         self.sources.display[pos] = name;
                         self.sources.dropdown_sort();
                     } else {
@@ -385,6 +375,37 @@ impl Model {
     }
 }
 
+/// WMDE: what the routes of its device say about an input.
+#[derive(Debug)]
+enum InputRoute<'a> {
+    /// An available route names the input: its name goes before the node's.
+    Route(&'a RouteInfo),
+    /// Routes name the input, but none is available: nothing is plugged in.
+    Unplugged,
+    /// No route names the input - the Pro Audio profile, a card without routes, or a node
+    /// that comes before the routes of a card just plugged in. It is listed, as an output.
+    None,
+}
+
+fn input_route(routes: Option<&Vec<RouteInfo>>, card_profile_device: u32) -> InputRoute<'_> {
+    let mut named = false;
+    for route in routes.into_iter().flatten() {
+        if route.is_sink || !route.devices.contains(&card_profile_device) {
+            continue;
+        }
+        if matches!(route.availability, Availability::No) {
+            named = true;
+            continue;
+        }
+        return InputRoute::Route(route);
+    }
+    if named {
+        InputRoute::Unplugged
+    } else {
+        InputRoute::None
+    }
+}
+
 fn node_name(route: &str, node: &str) -> Arc<str> {
     if route.is_empty() {
         node.to_owned()
@@ -392,4 +413,69 @@ fn node_name(route: &str, node: &str) -> Arc<str> {
         [route, " - ", node].concat()
     }
     .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn input(devices: &[u32], availability: Availability) -> RouteInfo {
+        RouteInfo {
+            description: "Mic".into(),
+            devices: devices.to_vec(),
+            availability,
+            ..RouteInfo::default()
+        }
+    }
+
+    fn is_route(found: InputRoute<'_>, route: &RouteInfo) -> bool {
+        matches!(found, InputRoute::Route(found) if std::ptr::eq(found, route))
+    }
+
+    #[test]
+    fn an_available_route_names_the_input() {
+        let routes = vec![input(&[1], Availability::Yes)];
+        assert!(is_route(input_route(Some(&routes), 1), &routes[0]));
+    }
+
+    #[test]
+    fn an_input_whose_routes_are_all_unavailable_is_unplugged() {
+        let routes = vec![input(&[1], Availability::No)];
+        assert!(matches!(
+            input_route(Some(&routes), 1),
+            InputRoute::Unplugged
+        ));
+    }
+
+    #[test]
+    fn an_unavailable_route_does_not_hide_an_available_one() {
+        let routes = vec![
+            input(&[1], Availability::No),
+            input(&[1], Availability::Unknown),
+        ];
+        assert!(is_route(input_route(Some(&routes), 1), &routes[1]));
+    }
+
+    /// Pro Audio: the nodes have card profile devices that no route names.
+    #[test]
+    fn an_input_no_route_names_is_listed() {
+        let routes = vec![input(&[0], Availability::No)];
+        assert!(matches!(input_route(Some(&routes), 3), InputRoute::None));
+    }
+
+    /// A card just plugged in: its node can come before its routes.
+    #[test]
+    fn an_input_of_a_device_without_routes_is_listed() {
+        assert!(matches!(input_route(None, 0), InputRoute::None));
+    }
+
+    #[test]
+    fn output_routes_say_nothing_about_an_input() {
+        let mut output = input(&[1], Availability::No);
+        output.is_sink = true;
+        assert!(matches!(
+            input_route(Some(&vec![output]), 1),
+            InputRoute::None
+        ));
+    }
 }
