@@ -1095,7 +1095,7 @@ async fn secrets_window(
     stdin.flush().await.ok()?;
 
     // stdin stays open while the window is up: the window goes away when it closes. The
-    // window's log lines share its stdout, so the reply is the line that is a JSON object; the
+    // window's stdout may carry other lines, so the reply is the line that is a JSON object; the
     // rest is read and dropped, which also keeps the pipe from filling up.
     let mut lines = BufReader::new(stdout).lines();
     let mut secrets = None;

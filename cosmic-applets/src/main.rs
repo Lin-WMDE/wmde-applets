@@ -5,9 +5,10 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 fn main() -> cosmic::iced::Result {
     // The panel takes stderr for errors. What comes on stdout it logs as info, and that is off
-    // by default: the journal had no word of what an applet complained about.
+    // by default: the journal had no word of what an applet complained about. The libraries warn
+    // of every icon and every burst of pointer events, so only their errors are let through.
     tracing_subscriber::fmt()
-        .with_env_filter("warn")
+        .with_env_filter("error,cosmic_app=warn,cosmic_panel=warn,wmde=warn")
         .with_writer(std::io::stderr)
         .with_ansi(false)
         .init();
