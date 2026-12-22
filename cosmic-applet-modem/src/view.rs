@@ -20,7 +20,7 @@ use cosmic::{
 use wmde_modem::{Need, Sms};
 
 use crate::{
-    app::{Ask, Device, Draft, Message, Open, PIN_INPUT, Report, TO_INPUT, USSD_INPUT},
+    app::{Ask, Device, Draft, Message, Open, PIN_INPUT, Report, TEXT_INPUT, TO_INPUT, USSD_INPUT},
     fl, words,
 };
 
@@ -208,6 +208,7 @@ impl Draft {
             .id(Id::new(TO_INPUT))
             .on_input(|to| ask(Ask::ToInput(to)));
         let editor = text_editor(&self.text)
+            .id(Id::new(TEXT_INPUT))
             .placeholder(fl!("sms-text"))
             .size(12)
             .height(Length::Fixed(EDITOR_HEIGHT))
