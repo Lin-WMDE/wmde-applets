@@ -351,7 +351,10 @@ async fn unread_signals_do_not_stop_the_calls() {
                 "PropertiesChanged",
                 &nothing,
             );
-            signal.await.unwrap();
+            // Nobody listens once the modem is gone.
+            if signal.await.is_err() {
+                break;
+            }
         }
         speaking
     });
