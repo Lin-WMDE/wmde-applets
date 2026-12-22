@@ -48,6 +48,12 @@ fn main() {
             "cosmic-applet-minimize-keywords",
         ),
         (
+            "fun.wmde.AppletModem",
+            "cosmic-applet-modem",
+            "cosmic-applet-modem-comment",
+            "cosmic-applet-modem-keywords",
+        ),
+        (
             "fun.wmde.AppletNetwork",
             "cosmic-applet-network",
             "cosmic-applet-network-comment",

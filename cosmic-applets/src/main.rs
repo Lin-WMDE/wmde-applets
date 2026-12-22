@@ -23,6 +23,7 @@ fn main() -> cosmic::iced::Result {
         "wmde-applet-battery" => cosmic_applet_battery::run(),
         "wmde-applet-bluetooth" => cosmic_applet_bluetooth::run(),
         "wmde-applet-minimize" => cosmic_applet_minimize::run(),
+        "wmde-applet-modem" => cosmic_applet_modem::run(),
         "wmde-applet-network" => cosmic_applet_network::run(),
         "wmde-openconnect-browser" => cosmic_applet_network::open_sign_on_page(),
         "wmde-network-secrets" => cosmic_applet_network::run_secrets_window(),

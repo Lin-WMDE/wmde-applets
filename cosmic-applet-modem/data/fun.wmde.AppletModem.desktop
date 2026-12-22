@@ -1,0 +1,14 @@
+[Desktop Entry]
+Name=Modem
+Comment=Signal, internet, messages and USSD requests of a mobile modem
+Type=Application
+Exec=wmde-applet-modem
+Terminal=false
+Categories=WMDE;
+Keywords=WMDE;Applet;Modem;Mobile;Cellular;SMS;USSD;SIM;LTE;
+Icon=fun.wmde.AppletModem-symbolic
+StartupNotify=true
+NoDisplay=true
+X-CosmicApplet=true
+X-CosmicShrinkable=true
+X-OverflowPriority=10

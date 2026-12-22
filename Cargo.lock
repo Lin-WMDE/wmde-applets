@@ -1100,6 +1100,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "cosmic-applet-modem"
+version = "1.0.15"
+dependencies = [
+ "cosmic-launch",
+ "futures",
+ "i18n-embed",
+ "i18n-embed-fl",
+ "jiff 0.2.46",
+ "libcosmic",
+ "rust-embed",
+ "secure-string",
+ "tokio",
+ "tracing",
+ "tracing-log",
+ "tracing-subscriber",
+ "wmde-modem",
+ "zbus 6.5.0",
+]
+
+[[package]]
 name = "cosmic-applet-network"
 version = "1.12.0"
 dependencies = [
@@ -8035,6 +8055,7 @@ dependencies = [
  "cosmic-applet-bluetooth",
  "cosmic-applet-input-sources",
  "cosmic-applet-minimize",
+ "cosmic-applet-modem",
  "cosmic-applet-network",
  "cosmic-applet-notifications",
  "cosmic-applet-power",

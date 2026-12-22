@@ -1,0 +1,22 @@
+[package]
+name = "cosmic-applet-modem"
+version = "1.0.15"
+edition = "2024"
+license = "GPL-3.0-only"
+
+# The modem itself, whatever drives it, is in wmde-modem.
+[dependencies]
+wmde-modem.workspace = true
+cosmic-launch = { workspace = true, features = ["systemd", "tokio"] }
+futures.workspace = true
+i18n-embed-fl.workspace = true
+i18n-embed.workspace = true
+jiff = "0.2"
+libcosmic.workspace = true
+rust-embed.workspace = true
+secure-string = "0.3"
+tokio.workspace = true
+tracing-log.workspace = true
+tracing-subscriber.workspace = true
+tracing.workspace = true
+zbus.workspace = true
