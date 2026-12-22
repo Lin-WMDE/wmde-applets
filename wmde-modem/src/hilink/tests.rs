@@ -390,6 +390,21 @@ const LIVE_LIST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 	</Messages>
 </response>"#;
 
+#[tokio::test]
+async fn a_stick_is_told_by_its_numbers() {
+    let numbers = "<response><Imei>350000000000000</Imei><Iccid>8938001</Iccid></response>";
+    for (page, owner) in [
+        (numbers, Some("350000000000000 8938001")),
+        (LIVE_DEVICE, None),
+    ] {
+        let client = client(&[
+            ("webserver/SesTokInfo", LIVE_SESSION),
+            ("device/information", page),
+        ]);
+        assert_eq!(client.owner().await.as_deref(), owner);
+    }
+}
+
 /// The live stick refused this page without a session. Here it stays closed with one as well,
 /// and the state comes from the other pages.
 #[tokio::test]

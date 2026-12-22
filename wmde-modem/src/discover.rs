@@ -31,15 +31,16 @@ const LOST: u32 = 3;
 /// Reports the modem to `events`, one at a time, for as long as someone listens. A modem that
 /// ModemManager runs comes before a HiLink stick.
 pub async fn watch(events: Sender<Event>) {
+    let mut inbox = Inbox::default();
     while !events.is_closed() {
-        if let Err(err) = search(&events).await {
+        if let Err(err) = search(&mut inbox, &events).await {
             tracing::debug!("modem search starts over: {err}");
         }
         sleep(RETRY).await;
     }
 }
 
-async fn search(events: &Sender<Event>) -> Result<(), Error> {
+async fn search(inbox: &mut Inbox, events: &Sender<Event>) -> Result<(), Error> {
     let connection = zbus::Connection::system().await?;
     let listening = zbus::Connection::system().await?;
     let mut attempts = ATTEMPTS;
@@ -53,7 +54,8 @@ async fn search(events: &Sender<Event>) -> Result<(), Error> {
             .await?;
             // Nobody reads them while the modem is watched, see there.
             drop(changes);
-            let result = mm::watch(&modem, &listening, events).await;
+            let result = mm::watch(&modem, &listening, inbox, events).await;
+            inbox.close();
             report(events, Event::Removed).await?;
             result?;
             continue;
@@ -66,9 +68,10 @@ async fn search(events: &Sender<Event>) -> Result<(), Error> {
             };
             report(events, Event::Added(Modem(Backend::HiLink(modem.clone())))).await?;
             let result = tokio::select! {
-                result = watch_stick(&modem, events) => result,
+                result = watch_stick(&modem, inbox, events) => result,
                 () = gone(stick, &mut changes) => Ok(()),
             };
+            inbox.close();
             report(events, Event::Removed).await?;
             result?;
             attempts = ATTEMPTS;
@@ -125,9 +128,12 @@ async fn gone(stick: &(String, Ipv4Addr), changes: &mut SelectAll<BoxStream<'sta
     }
 }
 
-async fn watch_stick(modem: &hilink::Modem, events: &Sender<Event>) -> Result<(), Error> {
+async fn watch_stick(
+    modem: &hilink::Modem,
+    inbox: &mut Inbox,
+    events: &Sender<Event>,
+) -> Result<(), Error> {
     let mut last: Option<Status> = None;
-    let mut inbox = Inbox::default();
     let mut count = None;
     let mut fresh = false;
     let mut lost = 0;
@@ -158,6 +164,9 @@ async fn watch_stick(modem: &hilink::Modem, events: &Sender<Event>) -> Result<()
                     // same message, which does not change the count.
                     fresh = count.is_some_and(|before| before != now);
                     count = Some(now);
+                    if inbox.is_closed() {
+                        inbox.open(modem.owner().await);
+                    }
                     for event in inbox.update(messages) {
                         report(events, event).await?;
                     }

@@ -112,6 +112,16 @@ impl Modem {
         }
     }
 
+    /// The modem and its SIM card by their numbers.
+    async fn owner(&self) -> Option<String> {
+        let modem = self.proxy(MODEM).await.ok()?;
+        let equipment: String = modem.get_property("EquipmentIdentifier").await.ok()?;
+        let sim: OwnedObjectPath = modem.get_property("Sim").await.ok()?;
+        let sim = proxy(&self.connection, sim.as_str(), SIM).await.ok()?;
+        let card: String = sim.get_property("SimIdentifier").await.ok()?;
+        (!equipment.is_empty() && !card.is_empty()).then(|| format!("{equipment} {card}"))
+    }
+
     /// The received messages, the newest first.
     async fn messages(&self) -> Result<Vec<Sms>, Error> {
         let paths: Vec<OwnedObjectPath> = self.proxy(MESSAGING).await?.call("List", &()).await?;
@@ -175,6 +185,7 @@ impl Modem {
 pub(crate) async fn watch(
     modem: &Modem,
     listening: &zbus::Connection,
+    inbox: &mut Inbox,
     events: &Sender<Event>,
 ) -> Result<(), Error> {
     // Before the first read, so that no change falls in between.
@@ -187,7 +198,6 @@ pub(crate) async fn watch(
         }
     }
     let mut last = None;
-    let mut inbox = Inbox::default();
     let mut changed = Changed {
         status: true,
         messages: true,
@@ -204,14 +214,19 @@ pub(crate) async fn watch(
             }
         }
         if changed.messages {
-            // Not there until the SIM card is ready.
+            // Not there until the modem is switched on and the SIM card is ready. Only the state
+            // of the modem tells when, so until then every signal is worth another look.
             if let Ok(messages) = modem.messages().await {
+                if inbox.is_closed() {
+                    inbox.open(modem.owner().await);
+                }
                 for event in inbox.update(messages) {
                     send(events, event).await?;
                 }
+                changed.messages = false;
             }
         }
-        changed = Changed::default();
+        changed.status = false;
         let mut next = signals.next().await;
         sleep(BUNCH).await;
         loop {

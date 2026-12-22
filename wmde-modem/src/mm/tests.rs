@@ -109,6 +109,7 @@ struct Shared {
     messages: Vec<(String, u32, u32, &'static str)>,
     calls: Vec<String>,
     ussd_state: u32,
+    off: bool,
 }
 
 type State = Arc<Mutex<Shared>>;
@@ -130,12 +131,16 @@ struct Messaging(State);
 
 #[interface(name = "org.freedesktop.ModemManager1.Modem.Messaging")]
 impl Messaging {
-    fn list(&self) -> Vec<OwnedObjectPath> {
-        let state = self.0.lock().unwrap();
+    fn list(&self) -> zbus::fdo::Result<Vec<OwnedObjectPath>> {
+        let mut state = self.0.lock().unwrap();
+        if state.off {
+            state.calls.push("List too early".into());
+            return Err(zbus::fdo::Error::Failed("not enabled yet".into()));
+        }
         let paths = state.messages.iter().map(|(path, ..)| path.as_str());
-        paths
+        Ok(paths
             .map(|p| OwnedObjectPath::try_from(p).unwrap())
-            .collect()
+            .collect())
     }
 
     fn delete(&self, path: ObjectPath<'_>) {
@@ -284,7 +289,10 @@ async fn the_modem_is_watched_until_it_is_gone() {
     let fake = fake(&[(3, 1, "old"), (2, 1, "long")]).await;
     let (sender, mut events) = mpsc::channel(8);
     let modem = fake.modem.clone();
-    let watcher = tokio::spawn(async move { watch(&modem, &modem.connection, &sender).await });
+    let watcher = tokio::spawn(async move {
+        let mut inbox = Inbox::default();
+        watch(&modem, &modem.connection, &mut inbox, &sender).await
+    });
     let changed = |path: String, interface: &'static str| {
         let server = fake.server.clone();
         async move {
@@ -327,6 +335,39 @@ async fn the_modem_is_watched_until_it_is_gone() {
 }
 
 #[tokio::test]
+async fn messages_are_read_once_the_modem_is_switched_on() {
+    let fake = fake(&[(3, 1, "old")]).await;
+    fake.state.lock().unwrap().off = true;
+    let (sender, mut events) = mpsc::channel(8);
+    let modem = fake.modem.clone();
+    tokio::spawn(async move {
+        let mut inbox = Inbox::default();
+        watch(&modem, &modem.connection, &mut inbox, &sender).await
+    });
+    assert!(matches!(events.recv().await, Some(Event::Status(_))));
+    let refused = async {
+        while fake.state.lock().unwrap().calls.is_empty() {
+            sleep(Duration::from_millis(5)).await;
+        }
+    };
+    timeout(Duration::from_secs(5), refused).await.unwrap();
+
+    // Nothing but the state of the modem changes: the messages have been loaded before.
+    fake.state.lock().unwrap().off = false;
+    let nothing = (MODEM, HashMap::<&str, Variant<'_>>::new(), [""; 0]);
+    let signal = fake.server.emit_signal(
+        None::<&str>,
+        PATH,
+        PROPERTIES,
+        "PropertiesChanged",
+        &nothing,
+    );
+    signal.await.unwrap();
+    let event = timeout(Duration::from_secs(5), events.recv()).await;
+    assert!(matches!(event, Ok(Some(Event::Messages(list))) if list.len() == 1));
+}
+
+#[tokio::test]
 async fn unread_signals_do_not_stop_the_calls() {
     let fake = fake(&[]).await;
     let (ours, theirs) = UnixStream::pair().unwrap();
@@ -340,7 +381,10 @@ async fn unread_signals_do_not_stop_the_calls() {
     let (sender, mut events) = mpsc::channel(1);
     sender.send(Event::Removed).await.unwrap();
     let modem = fake.modem.clone();
-    let watcher = tokio::spawn(async move { watch(&modem, &listening, &sender).await });
+    let watcher = tokio::spawn(async move {
+        let mut inbox = Inbox::default();
+        watch(&modem, &listening, &mut inbox, &sender).await
+    });
     let speaker = tokio::spawn(async move {
         let nothing = (MODEM, HashMap::<&str, Variant<'_>>::new(), [""; 0]);
         for _ in 0..500 {

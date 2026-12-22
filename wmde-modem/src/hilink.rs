@@ -325,6 +325,16 @@ impl<T: Transport> Client<T> {
         })
     }
 
+    /// The modem and its SIM card by their numbers. Some firmware tells them only after a login.
+    pub(crate) async fn owner(&self) -> Option<String> {
+        let device = self.get("device/information").await.ok()?;
+        Some(format!(
+            "{} {}",
+            device.text("Imei")?,
+            device.text("Iccid")?
+        ))
+    }
+
     /// The received messages, the newest first.
     pub(crate) async fn messages(&self) -> Result<Vec<Sms>, Error> {
         let answer = self

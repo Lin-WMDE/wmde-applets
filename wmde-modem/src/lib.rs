@@ -127,6 +127,14 @@ impl fmt::Debug for Sms {
     }
 }
 
+impl Sms {
+    /// The same message under another id. Without a time two of them may be alike.
+    fn is_same(&self, other: &Self) -> bool {
+        self.time.is_some()
+            && (self.time, &self.from, &self.text) == (other.time, &other.from, &other.text)
+    }
+}
+
 /// Names a message to the modem that holds it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SmsId(String);
@@ -363,27 +371,66 @@ async fn proxy<'a>(
         .await
 }
 
-/// Tells new messages from those that were in the modem before it was watched.
+/// Tells new messages from those that have been in the modem before.
+///
+/// It outlives the modem: one that is back after a sleep has its messages read anew, and
+/// ModemManager gives all of them other ids, after it was only switched off and on as well.
 #[derive(Default)]
-struct Inbox(Option<Vec<Sms>>);
+struct Inbox {
+    /// The modem with its SIM card, for as long as they are the same.
+    owner: Option<String>,
+    /// Every message of the owner so far, nothing before its first list.
+    seen: Option<Vec<Sms>>,
+    /// What the modem held the last time, nothing before the first list since it came.
+    list: Option<Vec<Sms>>,
+}
 
 impl Inbox {
-    /// The events for the list the modem holds now. The first list is no news, whatever is in
-    /// it: at the start of a session everything would come up again.
+    /// Whether to say whose the messages are before the next list.
+    fn is_closed(&self) -> bool {
+        self.list.is_none()
+    }
+
+    fn open(&mut self, owner: Option<String>) {
+        if owner.is_none() || owner != self.owner {
+            self.seen = None;
+        }
+        self.owner = owner;
+    }
+
+    /// The modem is gone.
+    fn close(&mut self) {
+        self.list = None;
+    }
+
+    /// The events for the list the modem holds now. The first list of an owner is no news,
+    /// whatever is in it: at the start of a session everything would come up again.
     fn update(&mut self, now: Vec<Sms>) -> Vec<Event> {
-        if self.0.as_ref() == Some(&now) {
+        if self.list.as_ref() == Some(&now) {
             return Vec::new();
         }
+        let listed = self.list.as_deref().unwrap_or_default();
+        let seen = self.seen.as_deref().unwrap_or_default();
+        // The oldest first, the order they came in.
+        let new = now
+            .iter()
+            .rev()
+            // An id is good while the modem is there: the next one may give it out again.
+            .filter(|sms| !listed.iter().any(|other| other.id == sms.id))
+            .filter(|sms| !seen.iter().any(|other| other.is_same(sms)))
+            .cloned();
         let mut events = vec![Event::Messages(now.clone())];
-        if let Some(before) = &self.0 {
-            // The oldest first, the order they came in.
-            let new = now
-                .iter()
-                .rev()
-                .filter(|sms| !before.iter().any(|other| other.id == sms.id));
-            events.extend(new.cloned().map(Event::NewSms));
+        if self.seen.is_some() {
+            events.extend(new.map(Event::NewSms));
         }
-        self.0 = Some(now);
+        // Among the messages listed before one may have grown by another part.
+        let unseen: Vec<_> = now
+            .iter()
+            .filter(|sms| sms.time.is_some() && !seen.iter().any(|other| other.is_same(sms)))
+            .cloned()
+            .collect();
+        self.seen.get_or_insert_default().extend(unseen);
+        self.list = Some(now);
         events
     }
 }
@@ -479,16 +526,55 @@ mod tests {
 
         let old = vec![now[2].clone(), now[3].clone()];
         let mut inbox = Inbox::default();
-        assert!(matches!(&inbox.update(old)[..], [Event::Messages(_)]));
-        let new: Vec<_> = inbox
-            .update(now.to_vec())
-            .into_iter()
-            .filter_map(|event| match event {
-                Event::NewSms(sms) => Some(sms.id.0),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(new, ["2", "3"]);
+        assert_eq!(news(&mut inbox, old), [""; 0]);
+        assert_eq!(news(&mut inbox, now.to_vec()), ["2", "3"]);
         assert!(inbox.update(now.to_vec()).is_empty());
+    }
+
+    #[test]
+    fn a_modem_that_is_back_brings_no_old_news() {
+        let first = "2026-12-22 10:00:00";
+        let second = "2026-12-22 11:00:00";
+        let third = "2026-12-22 12:00:00";
+        let owner = || Some("modem and card".to_owned());
+        let mut inbox = Inbox::default();
+        inbox.open(owner());
+        let old = vec![sms("1", Some(second)), sms("0", Some(first))];
+        assert_eq!(news(&mut inbox, old), [""; 0]);
+
+        // Switched off and on: other ids, and one message that has come right after.
+        let now = vec![
+            sms("4", Some(third)),
+            sms("3", Some(second)),
+            sms("2", Some(first)),
+        ];
+        assert_eq!(news(&mut inbox, now), ["4"]);
+
+        // Gone and back with the ids from the start, a new message under an old one.
+        inbox.close();
+        assert!(inbox.is_closed());
+        inbox.open(owner());
+        let fourth = "2026-12-22 13:00:00";
+        let now = vec![sms("1", Some(fourth)), sms("0", Some(third))];
+        assert_eq!(news(&mut inbox, now), ["1"]);
+
+        // Another modem, or one that does not say who it is.
+        for stranger in [Some("another card".to_owned()), None, None] {
+            inbox.close();
+            inbox.open(stranger);
+            let now = vec![sms("7", Some("2026-12-22 14:00:00"))];
+            assert_eq!(news(&mut inbox, now), [""; 0]);
+        }
+    }
+
+    fn news(inbox: &mut Inbox, now: Vec<Sms>) -> Vec<String> {
+        let mut events = inbox.update(now).into_iter();
+        assert!(matches!(events.next(), Some(Event::Messages(_))));
+        events
+            .map(|event| match event {
+                Event::NewSms(sms) => sms.id.0,
+                event => panic!("{event:?}"),
+            })
+            .collect()
     }
 }
