@@ -366,5 +366,5 @@ async fn unread_signals_do_not_stop_the_calls() {
     let read = async { while events.recv().await.is_some() {} };
     timeout(Duration::from_secs(5), read).await.unwrap();
     assert_eq!(watcher.await.unwrap(), Ok(()));
-    speaker.await.unwrap();
+    drop(speaker.await.unwrap());
 }

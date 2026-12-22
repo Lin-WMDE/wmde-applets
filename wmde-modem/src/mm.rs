@@ -34,10 +34,6 @@ const OBJECT_MANAGER: &str = "org.freedesktop.DBus.ObjectManager";
 /// The network may take this long to answer; ModemManager itself waits longer.
 const REPLY_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// How long an unlocked SIM card is waited for: ModemManager looks at the modem anew.
-const UNLOCK_WAIT: Duration = Duration::from_millis(500);
-const UNLOCK_ATTEMPTS: u32 = 30;
-
 /// Signals come in bunches, and a bunch is worth one look.
 const BUNCH: Duration = Duration::from_millis(50);
 
@@ -112,33 +108,7 @@ impl Modem {
         match within(sim.call::<_, _, ()>("SendPin", &(pin,))).await {
             // The card names what it wants next, and after a wrong code that is a code again.
             Err(Error::Needs(Need::Pin { .. })) => Err(Error::WrongPin),
-            Ok(()) => {
-                self.resume().await;
-                Ok(())
-            }
             result => result,
-        }
-    }
-
-    /// Brings the internet up on a card that has just been unlocked. NetworkManager gave up on
-    /// it while it was locked and does not try again by itself.
-    async fn resume(&self) {
-        for _ in 0..UNLOCK_ATTEMPTS {
-            sleep(UNLOCK_WAIT).await;
-            match self.status().await {
-                Ok(Some(status)) if status.need.is_some() => {}
-                Ok(Some(status)) => {
-                    let wanted = status.data.is_some_and(|data| data.on);
-                    if wanted
-                        && status.connection == Connection::Offline
-                        && let Err(err) = self.set_data(true).await
-                    {
-                        tracing::warn!("no internet after the SIM card was unlocked: {err}");
-                    }
-                    return;
-                }
-                Ok(None) | Err(_) => return,
-            }
         }
     }
 
