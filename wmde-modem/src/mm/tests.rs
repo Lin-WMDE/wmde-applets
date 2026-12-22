@@ -284,7 +284,7 @@ async fn the_modem_is_watched_until_it_is_gone() {
     let fake = fake(&[(3, 1, "old"), (2, 1, "long")]).await;
     let (sender, mut events) = mpsc::channel(8);
     let modem = fake.modem.clone();
-    let watcher = tokio::spawn(async move { watch(&modem, &sender).await });
+    let watcher = tokio::spawn(async move { watch(&modem, &modem.connection, &sender).await });
     let changed = |path: String, interface: &'static str| {
         let server = fake.server.clone();
         async move {
@@ -324,4 +324,44 @@ async fn the_modem_is_watched_until_it_is_gone() {
     changed(PATH.to_owned(), MODEM).await;
     assert_eq!(watcher.await.unwrap(), Ok(()));
     assert!(events.recv().await.is_none());
+}
+
+#[tokio::test]
+async fn unread_signals_do_not_stop_the_calls() {
+    let fake = fake(&[]).await;
+    let (ours, theirs) = UnixStream::pair().unwrap();
+    let speaking = zbus::connection::Builder::unix_stream(theirs)
+        .server(zbus::Guid::generate())
+        .p2p();
+    let listening = zbus::connection::Builder::unix_stream(ours).p2p();
+    let (speaking, listening) = tokio::try_join!(speaking.build(), listening.build()).unwrap();
+
+    // With no room for the first event the watcher waits and does not read on.
+    let (sender, mut events) = mpsc::channel(1);
+    sender.send(Event::Removed).await.unwrap();
+    let modem = fake.modem.clone();
+    let watcher = tokio::spawn(async move { watch(&modem, &listening, &sender).await });
+    let speaker = tokio::spawn(async move {
+        let nothing = (MODEM, HashMap::<&str, Variant<'_>>::new(), [""; 0]);
+        for _ in 0..500 {
+            let signal = speaking.emit_signal(
+                None::<&str>,
+                PATH,
+                PROPERTIES,
+                "PropertiesChanged",
+                &nothing,
+            );
+            signal.await.unwrap();
+        }
+        speaking
+    });
+    sleep(BUNCH * 2).await;
+    let status = timeout(Duration::from_secs(5), fake.modem.status()).await;
+    assert!(matches!(status, Ok(Ok(Some(_)))));
+
+    *fake.object.lock().unwrap() = None;
+    let read = async { while events.recv().await.is_some() {} };
+    timeout(Duration::from_secs(5), read).await.unwrap();
+    assert_eq!(watcher.await.unwrap(), Ok(()));
+    speaker.await.unwrap();
 }

@@ -8,10 +8,10 @@ use cosmic::{
     cctk::sctk::reexports::calloop,
     iced::{
         self, Subscription,
-        core::window,
         platform_specific::shell::wayland::commands::popup::{destroy_popup, get_popup},
         stream,
         widget::row,
+        window,
     },
     surface,
     widget::{Id, text_editor, text_input},
@@ -172,6 +172,7 @@ impl Device {
 pub enum Message {
     TogglePopup,
     CloseRequested(window::Id),
+    Opened(window::Id),
     Modem(Event),
     /// An answer to something the modem was asked for, with the count of the modem.
     Answer(u64, Answer),
@@ -236,7 +237,7 @@ impl App {
             .core
             .applet
             .get_popup_settings(parent, id, None, None, None);
-        get_popup(settings).chain(self.focus())
+        get_popup(settings)
     }
 
     /// To where something is to be typed first.
@@ -561,6 +562,7 @@ impl cosmic::Application for App {
     fn subscription(&self) -> Subscription<Message> {
         Subscription::batch([
             modems(),
+            window::open_events().map(Message::Opened),
             activation_token_subscription(0).map(Message::Token),
         ])
     }
@@ -576,6 +578,9 @@ impl cosmic::Application for App {
                     }
                 }
             }
+            // A field cannot take the focus before its window is there.
+            Message::Opened(id) if self.popup == Some(id) => return self.focus(),
+            Message::Opened(_) => {}
             Message::Modem(event) => return self.event(event),
             Message::Ask(ask) => return self.ask(ask),
             Message::Answer(count, answer) if count == self.count => return self.answer(answer),

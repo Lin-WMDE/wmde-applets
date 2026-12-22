@@ -41,16 +41,19 @@ pub async fn watch(events: Sender<Event>) {
 
 async fn search(events: &Sender<Event>) -> Result<(), Error> {
     let connection = zbus::Connection::system().await?;
-    let mut changes = changes(&connection).await?;
+    let listening = zbus::Connection::system().await?;
     let mut attempts = ATTEMPTS;
     loop {
+        let mut changes = changes(&listening).await?;
         if let Some(modem) = mm::Modem::find(&connection).await {
             report(
                 events,
                 Event::Added(Modem(Backend::ModemManager(modem.clone()))),
             )
             .await?;
-            let result = mm::watch(&modem, events).await;
+            // Nobody reads them while the modem is watched, see there.
+            drop(changes);
+            let result = mm::watch(&modem, &listening, events).await;
             report(events, Event::Removed).await?;
             result?;
             continue;

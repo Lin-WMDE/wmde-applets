@@ -9,10 +9,10 @@ use std::collections::HashMap;
 use std::fmt;
 use std::time::Duration;
 
-use futures_util::StreamExt;
 use futures_util::stream::SelectAll;
+use futures_util::{FutureExt, StreamExt};
 use tokio::sync::mpsc::Sender;
-use tokio::time::timeout;
+use tokio::time::{sleep, timeout};
 use zbus::{DBusError, MatchRule, MessageStream, OwnedObjectPath, OwnedVariant, Proxy, Variant};
 
 use crate::{
@@ -33,6 +33,13 @@ const OBJECT_MANAGER: &str = "org.freedesktop.DBus.ObjectManager";
 
 /// The network may take this long to answer; ModemManager itself waits longer.
 const REPLY_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// How long an unlocked SIM card is waited for: ModemManager looks at the modem anew.
+const UNLOCK_WAIT: Duration = Duration::from_millis(500);
+const UNLOCK_ATTEMPTS: u32 = 30;
+
+/// Signals come in bunches, and a bunch is worth one look.
+const BUNCH: Duration = Duration::from_millis(50);
 
 type Properties = HashMap<String, OwnedVariant>;
 type Interfaces = HashMap<String, Properties>;
@@ -105,7 +112,33 @@ impl Modem {
         match within(sim.call::<_, _, ()>("SendPin", &(pin,))).await {
             // The card names what it wants next, and after a wrong code that is a code again.
             Err(Error::Needs(Need::Pin { .. })) => Err(Error::WrongPin),
+            Ok(()) => {
+                self.resume().await;
+                Ok(())
+            }
             result => result,
+        }
+    }
+
+    /// Brings the internet up on a card that has just been unlocked. NetworkManager gave up on
+    /// it while it was locked and does not try again by itself.
+    async fn resume(&self) {
+        for _ in 0..UNLOCK_ATTEMPTS {
+            sleep(UNLOCK_WAIT).await;
+            match self.status().await {
+                Ok(Some(status)) if status.need.is_some() => {}
+                Ok(Some(status)) => {
+                    let wanted = status.data.is_some_and(|data| data.on);
+                    if wanted
+                        && status.connection == Connection::Offline
+                        && let Err(err) = self.set_data(true).await
+                    {
+                        tracing::warn!("no internet after the SIM card was unlocked: {err}");
+                    }
+                    return;
+                }
+                Ok(None) | Err(_) => return,
+            }
         }
     }
 
@@ -166,13 +199,20 @@ impl Modem {
 }
 
 /// Reports the modem until it is gone.
-pub(crate) async fn watch(modem: &Modem, events: &Sender<Event>) -> Result<(), Error> {
+///
+/// `listening` is a connection for the signals alone. A connection with too many of them waiting
+/// to be read stops as a whole, and an answer to a call would never come.
+pub(crate) async fn watch(
+    modem: &Modem,
+    listening: &zbus::Connection,
+    events: &Sender<Event>,
+) -> Result<(), Error> {
     // Before the first read, so that no change falls in between.
     let mut signals = SelectAll::new();
-    signals.push(self::signals(&modem.connection).await?);
-    if modem.connection.is_bus() {
+    signals.push(self::signals(listening).await?);
+    if listening.is_bus() {
         for rule in nm::rules()? {
-            let stream = MessageStream::for_match_rule(rule, &modem.connection, None).await?;
+            let stream = MessageStream::for_match_rule(rule, listening, None).await?;
             signals.push(stream);
         }
     }
@@ -201,8 +241,18 @@ pub(crate) async fn watch(modem: &Modem, events: &Sender<Event>) -> Result<(), E
                 }
             }
         }
-        let signal = signals.next().await.ok_or(Error::Unreachable)?;
-        changed = signal.map_or_else(|_| Changed::default(), |signal| Changed::by(&signal, modem));
+        changed = Changed::default();
+        let mut next = signals.next().await;
+        sleep(BUNCH).await;
+        loop {
+            if let Ok(signal) = next.ok_or(Error::Unreachable)? {
+                changed.add(&signal, modem);
+            }
+            match signals.next().now_or_never() {
+                Some(another) => next = another,
+                None => break,
+            }
+        }
     }
 }
 
@@ -218,23 +268,20 @@ struct Changed {
 }
 
 impl Changed {
-    fn by(signal: &zbus::Message, modem: &Modem) -> Self {
+    fn add(&mut self, signal: &zbus::Message, modem: &Modem) {
         let header = signal.header();
         let path = header.path().map(|path| path.as_str()).unwrap_or_default();
         let interface = header.interface().map(|name| name.as_str());
         let of_modem = path == modem.path.as_str();
-        Self {
-            // The object manager tells about a modem that is gone and about new interfaces of
-            // one that has been unlocked.
-            // NetworkManager tells about the data connection.
-            status: of_modem
-                || interface == Some(OBJECT_MANAGER)
-                || path.starts_with("/org/freedesktop/NetworkManager/"),
-            // A long message comes in parts: it is complete with a change of its own state.
-            messages: path.starts_with(&format!("{ROOT}/SMS/"))
-                || interface == Some(OBJECT_MANAGER)
-                || (of_modem && interface == Some(MESSAGING)),
-        }
+        // The object manager tells about a modem that is gone and about new interfaces of one
+        // that has been unlocked.
+        let objects = interface == Some(OBJECT_MANAGER);
+        // NetworkManager tells about the data connection.
+        self.status |= of_modem || objects || path.starts_with("/org/freedesktop/NetworkManager/");
+        // A long message comes in parts: it is complete with a change of its own state.
+        self.messages |= path.starts_with(&format!("{ROOT}/SMS/"))
+            || objects
+            || (of_modem && interface == Some(MESSAGING));
     }
 }
 
