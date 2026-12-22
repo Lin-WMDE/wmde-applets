@@ -19,7 +19,7 @@ use cosmic::{
 use wmde_modem::{Need, Sms};
 
 use crate::{
-    app::{Ask, Device, Draft, Message, Open, PIN_INPUT, Report, TEXT_INPUT, TO_INPUT, USSD_INPUT},
+    app::{Ask, Device, Draft, Message, Open, PIN_INPUT, Report, TO_INPUT, USSD_INPUT},
     fl, words,
 };
 
@@ -207,7 +207,6 @@ impl Draft {
             .id(Id::new(TO_INPUT))
             .on_input(|to| ask(Ask::ToInput(to)));
         let editor = text_editor(&self.text)
-            .id(Id::new(TEXT_INPUT))
             .placeholder(fl!("sms-text"))
             .size(12)
             .height(Length::Fixed(EDITOR_HEIGHT))
@@ -249,9 +248,9 @@ fn message<'a>(sms: &'a Sms, when: String, open: Option<&Open>) -> Element<'a, M
         .spacing(GAP);
     let pressed = ask(Ask::OpenSms(sms.id.clone()));
     let Some(open) = open else {
-        let start = text::body(sms.text.as_str())
-            .ellipsize(Ellipsize::End(EllipsizeHeightLimit::Lines(2)))
-            .width(Length::Fill);
+        // One line of it, wherever the message itself starts a new one.
+        let start = sms.text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let start = text::body(start).ellipsize(one_line).width(Length::Fill);
         return menu_button(column::with_capacity(2).push(head).push(start))
             .on_press(pressed)
             .into();

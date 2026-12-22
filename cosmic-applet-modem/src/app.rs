@@ -25,7 +25,6 @@ use crate::{notify, words};
 pub const APP_ID: &str = "fun.wmde.AppletModem";
 pub const PIN_INPUT: &str = "pin";
 pub const TO_INPUT: &str = "to";
-pub const TEXT_INPUT: &str = "text";
 pub const USSD_INPUT: &str = "ussd";
 const SETTINGS: &str = "wmde-settings network";
 /// No SIM card has a longer one.
@@ -248,7 +247,11 @@ impl App {
         match &device.draft {
             _ if device.status.need.is_some() => text_input::focus(Id::new(PIN_INPUT)),
             Some(draft) if draft.to.is_empty() => text_input::focus(Id::new(TO_INPUT)),
-            Some(_) => iced::widget::operation::focus(Id::new(TEXT_INPUT)),
+            // The text has no name to call it by: a named editor of libcosmic shares the name with
+            // the widget inside it, and the two lose their state to each other.
+            Some(_) => {
+                text_input::focus(Id::new(TO_INPUT)).chain(iced::widget::operation::focus_next())
+            }
             None => Task::none(),
         }
     }
