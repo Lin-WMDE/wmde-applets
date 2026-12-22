@@ -82,6 +82,9 @@ const MONITORING: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><response>\
     <RoamingStatus>0</RoamingStatus><SimStatus>1</SimStatus><maxsignal>5</maxsignal></response>";
 const PIN_READY: &str = "<response><SimState>257</SimState><PinOptState>258</PinOptState>\
     <SimPinTimes>3</SimPinTimes><SimPukTimes>10</SimPukTimes></response>";
+const DIALUP: &str = "<response><RoamAutoConnectEnable>0</RoamAutoConnectEnable>\
+    <MaxIdelTime>600</MaxIdelTime><ConnectMode>0</ConnectMode><MTU>1500</MTU>\
+    <auto_dial_switch>1</auto_dial_switch><pdp_always_on>0</pdp_always_on></response>";
 const PLMN: &str = "<response><State>0</State><FullName>Vodafone UA</FullName>\
     <ShortName>Vodafone</ShortName><Numeric>25501</Numeric><Rat>7</Rat></response>";
 
@@ -92,6 +95,11 @@ async fn a_working_stick_shows_its_network() {
         ("monitoring/status", MONITORING),
         ("pin/status", PIN_READY),
         ("net/current-plmn", PLMN),
+        (
+            "dialup/mobile-dataswitch",
+            "<response><dataswitch>1</dataswitch></response>",
+        ),
+        ("dialup/connection", DIALUP),
         (
             "global/module-switch",
             "<response><sms_enabled>1</sms_enabled></response>",
@@ -106,9 +114,14 @@ async fn a_working_stick_shows_its_network() {
             roaming: false,
             connection: Connection::Connected,
             need: None,
+            data: Some(Data {
+                on: true,
+                roaming: false,
+            }),
             can: Abilities {
                 sms: true,
                 ussd: true,
+                pin: false,
             },
         }
     );
@@ -121,8 +134,14 @@ async fn a_working_stick_shows_its_network() {
 
 #[tokio::test]
 async fn a_locked_card_says_what_it_needs() {
-    for (state, need) in [(255, Need::Sim), (260, Need::Pin), (261, Need::Puk)] {
-        let pin = format!("<response><SimState>{state}</SimState></response>");
+    for (state, need) in [
+        (255, Need::Sim),
+        (260, Need::Pin { attempts: Some(2) }),
+        (261, Need::Puk),
+    ] {
+        let pin = format!(
+            "<response><SimState>{state}</SimState><SimPinTimes>2</SimPinTimes></response>"
+        );
         let client = client(&[
             ("webserver/SesTokInfo", SESSION),
             ("monitoring/status", MONITORING),
@@ -131,6 +150,7 @@ async fn a_locked_card_says_what_it_needs() {
                 "net/current-plmn",
                 "<response><State>1</State><FullName></FullName></response>",
             ),
+            ("dialup/mobile-dataswitch", &error_body("100002")),
             ("global/module-switch", LIVE_SWITCHES),
         ]);
         let status = client.status().await.unwrap();
@@ -381,6 +401,7 @@ async fn the_live_stick_is_read_without_its_status_page() {
         ("net/current-plmn", LIVE_PLMN),
         ("device/information", LIVE_DEVICE),
         ("device/signal", LIVE_SIGNAL),
+        ("dialup/mobile-dataswitch", &error_body("100002")),
         ("global/module-switch", LIVE_SWITCHES),
         ("sms/sms-list", LIVE_LIST),
     ]);
@@ -393,9 +414,11 @@ async fn the_live_stick_is_read_without_its_status_page() {
             roaming: false,
             connection: Connection::Connected,
             need: None,
+            data: None,
             can: Abilities {
                 sms: true,
                 ussd: false,
+                pin: false,
             },
         }
     );
@@ -442,4 +465,23 @@ fn a_measured_signal_becomes_bars() {
     assert_eq!(bars(2, "rssi", "-104"), Some(1));
     assert_eq!(bars(7, "rsrp", ""), None);
     assert_eq!(bars(2, "rsrp", "-90dBm"), None);
+}
+
+#[tokio::test]
+async fn the_internet_is_switched_without_touching_the_rest() {
+    let client = client(&[
+        ("webserver/SesTokInfo", SESSION),
+        ("dialup/mobile-dataswitch", OK),
+        ("dialup/connection", DIALUP),
+        ("dialup/connection", OK),
+    ]);
+    client.set_data(false).await.unwrap();
+    client.set_roaming(true).await.unwrap();
+    let sent = sent(&client);
+    let body = |i: usize| sent[i].body.as_deref().unwrap();
+    assert!(body(1).ends_with("<request><dataswitch>0</dataswitch></request>"));
+    let written = DIALUP
+        .replace("response>", "request>")
+        .replace("Enable>0<", "Enable>1<");
+    assert!(body(3).ends_with(&written), "{}", body(3));
 }

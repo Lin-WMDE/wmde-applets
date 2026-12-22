@@ -9,12 +9,13 @@
 //!
 //! Message texts, phone numbers and USSD answers are personal. They are left out of the `Debug`
 //! output of the types here, and no error carries them, so they cannot end up in the journal.
-//! PIN codes and passwords are not taken at all: the modem says what it needs in
-//! [`Status::need`], and nothing is tried.
+//! What the modem needs before it works is in [`Status::need`]. Nothing is tried by itself: a PIN
+//! code goes to the SIM card once for every call and is not kept.
 
 mod discover;
 mod hilink;
 mod mm;
+mod nm;
 
 use std::fmt;
 
@@ -31,7 +32,17 @@ pub struct Status {
     pub connection: Connection,
     /// What has to be done before the modem works.
     pub need: Option<Need>,
+    /// What the user allows for the internet over the modem, nothing if it cannot be switched.
+    pub data: Option<Data>,
     pub can: Abilities,
+}
+
+/// The choice of the user, whether the modem is online or not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Data {
+    pub on: bool,
+    /// In a foreign network as well.
+    pub roaming: bool,
 }
 
 /// What this modem can do right now. Not every one has everything: some firmware comes without
@@ -40,6 +51,8 @@ pub struct Status {
 pub struct Abilities {
     pub sms: bool,
     pub ussd: bool,
+    /// Takes a PIN code with [`Modem::enter_pin`].
+    pub pin: bool,
 }
 
 /// Signal strength as the bars of an icon, 0 to [`Bars::MAX`].
@@ -86,8 +99,9 @@ pub enum Connection {
 pub enum Need {
     /// There is no SIM card, or the modem cannot read it.
     Sim,
-    /// The SIM card is locked with a PIN code.
-    Pin,
+    /// The SIM card is locked with a PIN code. Counts the attempts left before it wants the PUK
+    /// code instead.
+    Pin { attempts: Option<u32> },
     /// The PIN code was wrong too often, the SIM card wants the PUK code.
     Puk,
     /// The web page of the modem is closed with a password.
@@ -253,6 +267,40 @@ impl Modem {
         }
     }
 
+    /// Allows or forbids the internet over the modem, for good. Messages and USSD are not
+    /// touched.
+    pub async fn set_data(&self, on: bool) -> Result<(), Error> {
+        match &self.0 {
+            Backend::ModemManager(modem) => modem.set_data(on).await,
+            Backend::HiLink(modem) => modem.set_data(on).await,
+        }
+    }
+
+    /// Allows or forbids the internet in a foreign network, for good.
+    pub async fn set_roaming(&self, allowed: bool) -> Result<(), Error> {
+        match &self.0 {
+            Backend::ModemManager(modem) => modem.set_roaming(allowed).await,
+            Backend::HiLink(modem) => modem.set_roaming(allowed).await,
+        }
+    }
+
+    /// Unlocks the SIM card. A wrong code costs an attempt, so this is one attempt and no more.
+    pub async fn enter_pin(&self, pin: &str) -> Result<(), Error> {
+        match &self.0 {
+            Backend::ModemManager(modem) => modem.enter_pin(pin).await,
+            // The stick wants the code encrypted in a way of its own.
+            Backend::HiLink(_) => Err(Error::Unsupported),
+        }
+    }
+
+    /// The web page of the modem, if it has one: some things are to be done there only.
+    pub fn page(&self) -> Option<String> {
+        match &self.0 {
+            Backend::ModemManager(_) => None,
+            Backend::HiLink(modem) => Some(modem.page()),
+        }
+    }
+
     /// Ends a USSD dialogue the network still waits in.
     pub async fn cancel_ussd(&self) -> Result<(), Error> {
         match &self.0 {
@@ -277,6 +325,8 @@ pub enum Error {
     NoReply,
     /// The user is not allowed to do this.
     Denied,
+    /// The PIN code was wrong.
+    WrongPin,
     /// The modem or the network refused, with the code or the name of the error.
     Refused(String),
 }
@@ -290,12 +340,28 @@ impl fmt::Display for Error {
             Self::Unsupported => f.write_str("the modem cannot do this"),
             Self::NoReply => f.write_str("the network did not answer"),
             Self::Denied => f.write_str("not allowed"),
+            Self::WrongPin => f.write_str("wrong PIN code"),
             Self::Refused(code) => write!(f, "refused: {code}"),
         }
     }
 }
 
 impl std::error::Error for Error {}
+
+async fn proxy<'a>(
+    connection: &zbus::Connection,
+    service: &'static str,
+    path: &'a str,
+    interface: &'static str,
+) -> zbus::Result<zbus::Proxy<'a>> {
+    zbus::proxy::Builder::new(connection)
+        .destination(service)
+        .path(path)
+        .interface(interface)
+        .cache_properties(zbus::proxy::CacheProperties::No)
+        .build()
+        .await
+}
 
 /// Tells new messages from those that were in the modem before it was watched.
 #[derive(Default)]

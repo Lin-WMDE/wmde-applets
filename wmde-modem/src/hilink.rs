@@ -14,12 +14,12 @@ use std::net::Ipv4Addr;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use tokio::sync::{Mutex, OnceCell};
+use tokio::sync::{Mutex, Notify, OnceCell};
 use tokio::time::{Instant, sleep};
 
 use crate::{
-    Abilities, Bars, Connection, Error, Generation, Need, Sms, SmsId, Status, Time, UssdReply,
-    sort_messages,
+    Abilities, Bars, Connection, Data, Error, Generation, Need, Sms, SmsId, Status, Time,
+    UssdReply, sort_messages,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -110,7 +110,10 @@ impl Transport for Http {
 
 /// Handles the requests; shared by the watcher and whoever asks for something.
 #[derive(Clone)]
-pub(crate) struct Modem(Arc<Client<Http>>);
+pub(crate) struct Modem {
+    client: Arc<Client<Http>>,
+    address: Ipv4Addr,
+}
 
 impl fmt::Debug for Modem {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -122,17 +125,24 @@ impl std::ops::Deref for Modem {
     type Target = Client<Http>;
 
     fn deref(&self) -> &Self::Target {
-        &self.0
+        &self.client
     }
 }
 
 impl Modem {
+    pub(crate) fn page(&self) -> String {
+        format!("http://{}/", self.address)
+    }
+
     /// The stick behind the network card, if there is one: anything else does not answer the
     /// first request the way a stick does.
     pub(crate) async fn find(card: &str, address: Ipv4Addr) -> Option<Self> {
         let client = Client::new(Http::new(card, address).ok()?);
         client.open_session().await.ok()?;
-        Some(Self(Arc::new(client)))
+        Some(Self {
+            client: Arc::new(client),
+            address,
+        })
     }
 }
 
@@ -141,6 +151,8 @@ pub(crate) struct Client<T> {
     session: Mutex<Session>,
     /// Set in the firmware, so asked for once.
     abilities: OnceCell<Abilities>,
+    /// Something was changed on request: worth a look before the next round.
+    pub(crate) changed: Notify,
 }
 
 #[derive(Default)]
@@ -155,6 +167,7 @@ impl<T: Transport> Client<T> {
             transport,
             session: Mutex::default(),
             abilities: OnceCell::new(),
+            changed: Notify::new(),
         }
     }
 
@@ -250,8 +263,48 @@ impl<T: Transport> Client<T> {
             let signal = self.get("device/signal").await.unwrap_or_default();
             status.signal = measured(&signal);
         }
+        status.data = self.data().await;
         status.can = self.abilities().await;
         Ok(status)
+    }
+
+    async fn data(&self) -> Option<Data> {
+        let switch = self.get("dialup/mobile-dataswitch").await.ok()?;
+        let dialup = self.get("dialup/connection").await.unwrap_or_default();
+        Some(Data {
+            on: switch.number("dataswitch")? == 1,
+            roaming: dialup.number(ROAMING) == Some(1),
+        })
+    }
+
+    pub(crate) async fn set_data(&self, on: bool) -> Result<(), Error> {
+        let on = if on { "1" } else { "0" };
+        self.change("dialup/mobile-dataswitch", xml(&[("dataswitch", on)]))
+            .await
+    }
+
+    pub(crate) async fn set_roaming(&self, allowed: bool) -> Result<(), Error> {
+        // The page is written as a whole, so everything else goes back as it was.
+        let dialup = self.get("dialup/connection").await?;
+        if dialup.number(ROAMING).is_none() {
+            return Err(Error::Unsupported);
+        }
+        let allowed = if allowed { "1" } else { "0" };
+        let fields: Vec<_> = dialup
+            .texts
+            .iter()
+            .map(|(name, text)| match name.as_str() {
+                ROAMING => (ROAMING, allowed),
+                name => (name, text.as_str()),
+            })
+            .collect();
+        self.change("dialup/connection", xml(&fields)).await
+    }
+
+    async fn change(&self, path: &str, body: String) -> Result<(), Error> {
+        self.post(path, body).await?;
+        self.changed.notify_one();
+        Ok(())
     }
 
     async fn abilities(&self) -> Abilities {
@@ -262,11 +315,13 @@ impl<T: Transport> Client<T> {
             Ok::<_, Error>(Abilities {
                 sms: on("sms_enabled"),
                 ussd: on("ussd_enabled"),
+                pin: false,
             })
         });
         asked.await.copied().unwrap_or(Abilities {
             sms: true,
             ussd: true,
+            pin: false,
         })
     }
 
@@ -301,9 +356,8 @@ impl<T: Transport> Client<T> {
     }
 
     pub(crate) async fn delete_sms(&self, id: &SmsId) -> Result<(), Error> {
-        self.post("sms/delete-sms", xml(&[("Index", &id.0)]))
+        self.change("sms/delete-sms", xml(&[("Index", &id.0)]))
             .await
-            .map(drop)
     }
 
     pub(crate) async fn send_sms(&self, to: &str, text: &str) -> Result<(), Error> {
@@ -361,6 +415,8 @@ impl<T: Transport> Client<T> {
     }
 }
 
+/// Whether the stick goes online in a foreign network, in `dialup/connection`.
+const ROAMING: &str = "RoamAutoConnectEnable";
 /// `ussd/get` before the network has answered.
 const USSD_PENDING: &str = "111019";
 /// `ussd/status` while the network waits for an answer of the user.
@@ -439,7 +495,9 @@ fn message(node: roxmltree::Node<'_, '_>) -> Option<Sms> {
 fn status(monitoring: &Fields, pin: &Fields, plmn: &Fields) -> Status {
     let need = match pin.number("SimState") {
         Some(255 | 256) => Some(Need::Sim),
-        Some(260) => Some(Need::Pin),
+        Some(260) => Some(Need::Pin {
+            attempts: pin.number("SimPinTimes"),
+        }),
         Some(261) => Some(Need::Puk),
         Some(_) => None,
         // Without the PIN page: 0 is a card that is not there or not usable.
@@ -460,6 +518,7 @@ fn status(monitoring: &Fields, pin: &Fields, plmn: &Fields) -> Status {
             _ => Connection::Offline,
         },
         need,
+        data: None,
         can: Abilities::default(),
     }
 }

@@ -10,13 +10,14 @@ use std::fmt;
 use std::time::Duration;
 
 use futures_util::StreamExt;
+use futures_util::stream::SelectAll;
 use tokio::sync::mpsc::Sender;
 use tokio::time::timeout;
 use zbus::{DBusError, MatchRule, MessageStream, OwnedObjectPath, OwnedVariant, Proxy, Variant};
 
 use crate::{
     Abilities, Bars, Connection, Error, Event, Generation, Inbox, Need, Sms, SmsId, Status, Time,
-    UssdReply, sort_messages,
+    UssdReply, nm, sort_messages,
 };
 
 pub(crate) const BUS: &str = "org.freedesktop.ModemManager1";
@@ -26,6 +27,7 @@ const MODEM_3GPP: &str = "org.freedesktop.ModemManager1.Modem.Modem3gpp";
 const USSD: &str = "org.freedesktop.ModemManager1.Modem.Modem3gpp.Ussd";
 const MESSAGING: &str = "org.freedesktop.ModemManager1.Modem.Messaging";
 const SMS: &str = "org.freedesktop.ModemManager1.Sms";
+const SIM: &str = "org.freedesktop.ModemManager1.Sim";
 const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
 const OBJECT_MANAGER: &str = "org.freedesktop.DBus.ObjectManager";
 
@@ -76,7 +78,35 @@ impl Modem {
     /// Nothing when the modem is gone.
     async fn status(&self) -> Result<Option<Status>, Error> {
         let objects = objects(&self.connection).await?;
-        Ok(objects.get(&self.path).map(status))
+        let Some(mut status) = objects.get(&self.path).map(status) else {
+            return Ok(None);
+        };
+        status.data = nm::data(&self.connection, self.path.as_str()).await;
+        Ok(Some(status))
+    }
+
+    pub(crate) async fn set_data(&self, on: bool) -> Result<(), Error> {
+        nm::set_data(&self.connection, self.path.as_str(), on).await
+    }
+
+    pub(crate) async fn set_roaming(&self, allowed: bool) -> Result<(), Error> {
+        let objects = objects(&self.connection).await?;
+        let abroad = objects
+            .get(&self.path)
+            .map(status)
+            .is_some_and(|now| now.roaming);
+        nm::set_roaming(&self.connection, self.path.as_str(), allowed, abroad).await
+    }
+
+    pub(crate) async fn enter_pin(&self, pin: &str) -> Result<(), Error> {
+        let modem = self.proxy(MODEM).await?;
+        let sim: OwnedObjectPath = modem.get_property("Sim").await?;
+        let sim = proxy(&self.connection, sim.as_str(), SIM).await?;
+        match within(sim.call::<_, _, ()>("SendPin", &(pin,))).await {
+            // The card names what it wants next, and after a wrong code that is a code again.
+            Err(Error::Needs(Need::Pin { .. })) => Err(Error::WrongPin),
+            result => result,
+        }
     }
 
     /// The received messages, the newest first.
@@ -138,7 +168,14 @@ impl Modem {
 /// Reports the modem until it is gone.
 pub(crate) async fn watch(modem: &Modem, events: &Sender<Event>) -> Result<(), Error> {
     // Before the first read, so that no change falls in between.
-    let mut signals = signals(&modem.connection).await?;
+    let mut signals = SelectAll::new();
+    signals.push(self::signals(&modem.connection).await?);
+    if modem.connection.is_bus() {
+        for rule in nm::rules()? {
+            let stream = MessageStream::for_match_rule(rule, &modem.connection, None).await?;
+            signals.push(stream);
+        }
+    }
     let mut last = None;
     let mut inbox = Inbox::default();
     let mut changed = Changed {
@@ -189,7 +226,10 @@ impl Changed {
         Self {
             // The object manager tells about a modem that is gone and about new interfaces of
             // one that has been unlocked.
-            status: of_modem || interface == Some(OBJECT_MANAGER),
+            // NetworkManager tells about the data connection.
+            status: of_modem
+                || interface == Some(OBJECT_MANAGER)
+                || path.starts_with("/org/freedesktop/NetworkManager/"),
             // A long message comes in parts: it is complete with a change of its own state.
             messages: path.starts_with(&format!("{ROOT}/SMS/"))
                 || interface == Some(OBJECT_MANAGER)
@@ -214,13 +254,7 @@ async fn proxy<'a>(
     path: &'a str,
     interface: &'static str,
 ) -> zbus::Result<Proxy<'a>> {
-    zbus::proxy::Builder::new(connection)
-        .destination(BUS)
-        .path(path)
-        .interface(interface)
-        .cache_properties(zbus::proxy::CacheProperties::No)
-        .build()
-        .await
+    crate::proxy(connection, BUS, path, interface).await
 }
 
 async fn objects(connection: &zbus::Connection) -> zbus::Result<Objects> {
@@ -270,7 +304,9 @@ fn status(interfaces: &Interfaces) -> Status {
         // some settings of the card.
         2 => match get(modem, "UnlockRequired") {
             Some(4u32) => Some(Need::Puk),
-            _ => Some(Need::Pin),
+            _ => Some(Need::Pin {
+                attempts: attempts(modem),
+            }),
         },
         _ => None,
     };
@@ -299,8 +335,19 @@ fn status(interfaces: &Interfaces) -> Status {
         can: Abilities {
             sms: interfaces.contains_key(MESSAGING),
             ussd: interfaces.contains_key(USSD),
+            pin: true,
         },
+        // NetworkManager knows.
+        data: None,
     }
+}
+
+/// The attempts left for the first PIN: `UnlockRetries` counts them for every `MMModemLock`.
+fn attempts(modem: &Properties) -> Option<u32> {
+    const SIM_PIN: u32 = 2;
+    let retries = Variant::from(modem.get("UnlockRetries")?.try_clone().ok()?);
+    let retries = HashMap::<u32, u32>::try_from(retries).ok()?;
+    retries.get(&SIM_PIN).copied()
 }
 
 /// The best of `MMModemAccessTechnology`, a set of flags.
@@ -350,7 +397,8 @@ impl From<zbus::Error> for Error {
             "UnknownObject" | "ServiceUnknown" | "NoReply" | "Disconnected" => Self::Unreachable,
             "InProgress" | "WrongState" | "Retry" | "SimBusy" => Self::Busy,
             "NetworkTimeout" | "Timeout" => Self::NoReply,
-            "SimPin" => Self::Needs(Need::Pin),
+            "SimPin" => Self::Needs(Need::Pin { attempts: None }),
+            "IncorrectPassword" => Self::WrongPin,
             "SimPuk" => Self::Needs(Need::Puk),
             "SimNotInserted" | "SimFailure" => Self::Needs(Need::Sim),
             name => Self::Refused(name.to_owned()),

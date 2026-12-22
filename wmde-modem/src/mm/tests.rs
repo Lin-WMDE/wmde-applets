@@ -58,9 +58,11 @@ fn a_connected_modem_shows_its_network() {
             roaming: false,
             connection: Connection::Connected,
             need: None,
+            data: None,
             can: Abilities {
                 sms: true,
                 ussd: false,
+                pin: true,
             },
         }
     );
@@ -77,7 +79,13 @@ fn a_locked_or_missing_card_says_what_it_needs() {
         set(&mut interfaces, name, variant(value));
         status(&interfaces).need
     };
-    assert_eq!(need(2, "UnlockRequired", 2), Some(Need::Pin));
+    let pin = |attempts| Some(Need::Pin { attempts });
+    assert_eq!(need(2, "UnlockRequired", 2), pin(None));
+    let mut counted = interfaces(2);
+    let retries = HashMap::from([(2u32, 3u32), (4, 10)]);
+    set(&mut counted, "UnlockRequired", variant(2u32));
+    set(&mut counted, "UnlockRetries", variant(retries));
+    assert_eq!(status(&counted).need, pin(Some(3)));
     assert_eq!(need(2, "UnlockRequired", 4), Some(Need::Puk));
     assert_eq!(need(-1, "StateFailedReason", 2), Some(Need::Sim));
     assert_eq!(need(-1, "StateFailedReason", 4), None);

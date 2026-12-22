@@ -128,9 +128,10 @@ async fn watch_stick(modem: &hilink::Modem, events: &Sender<Event>) -> Result<()
     let mut count = None;
     let mut fresh = false;
     let mut lost = 0;
-    for turn in 0u32.. {
+    let mut look = true;
+    loop {
         let mut result = Ok(());
-        if turn.is_multiple_of(2) {
+        if look {
             let status = match modem.status().await {
                 Err(Error::Needs(need @ Need::Password)) => Ok(Status {
                     need: Some(need),
@@ -172,9 +173,15 @@ async fn watch_stick(modem: &hilink::Modem, events: &Sender<Event>) -> Result<()
         if lost == LOST {
             return Ok(());
         }
-        sleep(POLL).await;
+        look = tokio::select! {
+            () = sleep(POLL) => !look,
+            // Asked for from here: shown at once.
+            () = modem.changed.notified() => {
+                count = None;
+                true
+            }
+        };
     }
-    Ok(())
 }
 
 /// The USB network cards with their gateways: a stick is one, with its web page at the address
