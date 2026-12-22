@@ -108,17 +108,68 @@ impl App {
         }
     }
 
+    /// WMDE: an icon acts the same on the panel and in the overflow popup: a click activates
+    /// it, a right click opens its menu.
+    fn tray_icon<'a>(
+        &'a self,
+        id: usize,
+        menu: &'a status_menu::State,
+    ) -> cosmic::Element<'a, Msg> {
+        mouse_area(menu_icon_button(&self.core.applet, menu).on_press(Msg::Activate(id)))
+            .on_right_press(Msg::TogglePopup(id))
+            .on_enter(Msg::Hovered(Some(id)))
+            .on_exit(Msg::Hovered(None))
+            .into()
+    }
+
+    /// WMDE: opens the popup with the icons the panel has no room for, if there are any.
+    fn open_overflow(&self) -> app::Task<Msg> {
+        let Some(overflow_index) = self.overflow_index() else {
+            return Task::none();
+        };
+        cosmic::surface::surface_task(cosmic::surface::action::app_popup(
+            |_| Default::default(),
+            move |app: &mut Self| {
+                let popup_id = app.next_popup_id();
+                let mut popup_settings = app.core.applet.get_popup_settings(
+                    app.core.main_window_id().unwrap(),
+                    popup_id,
+                    None,
+                    None,
+                    None,
+                );
+                popup_settings.close_with_children = false;
+
+                if matches!(
+                    app.core.applet.anchor,
+                    PanelAnchor::Left | PanelAnchor::Right
+                ) {
+                    let suggested_size = app.core.applet.suggested_size(true).1
+                        + 2 * app.core.applet.suggested_padding(true).1;
+                    popup_settings.positioner.anchor_rect.y =
+                        overflow_index as i32 * suggested_size as i32;
+                } else {
+                    let suggested_size = app.core.applet.suggested_size(true).0
+                        + 2 * app.core.applet.suggested_padding(true).0;
+                    popup_settings.positioner.anchor_rect.x =
+                        overflow_index as i32 * suggested_size as i32;
+                }
+
+                app.overflow_popup = Some(popup_id);
+                popup_settings
+            },
+            None,
+        ))
+    }
+
     fn view_overflow_popup(&self) -> cosmic::Element<'_, Msg> {
         // Render the overflow popup with the menus that are not shown in the main view
         let overflow_index = self.overflow_index().unwrap_or(0);
-        let children = self.menus.iter().skip(overflow_index).map(|(id, menu)| {
-            mouse_area(
-                menu_icon_button(&self.core.applet, menu).on_press_down(Msg::TogglePopup(*id)),
-            )
-            .on_enter(Msg::Hovered(Some(*id)))
-            .on_exit(Msg::Hovered(None))
-            .into()
-        });
+        let children = self
+            .menus
+            .iter()
+            .skip(overflow_index)
+            .map(|(id, menu)| self.tray_icon(*id, menu));
 
         self.core
             .applet
@@ -184,6 +235,11 @@ impl cosmic::Application for App {
                 if self.popup == Some(surface) {
                     self.popup = None;
                     self.open_menu = None;
+                }
+                // WMDE: closed from outside; still taken for open, it would swallow the next
+                // click on the overflow button.
+                if self.overflow_popup == Some(surface) {
+                    self.overflow_popup = None;
                 }
                 Task::none()
             }
@@ -426,46 +482,8 @@ impl cosmic::Application for App {
                     self.popup = None;
                     self.open_menu = None;
                     return destroy_popup(popup_id);
-                } else if let Some(overflow_index) = self.overflow_index() {
-                    // If we don't have an overflow, create it
-                    let popup_task =
-                        cosmic::surface::surface_task(cosmic::surface::action::app_popup(
-                            |_| Default::default(),
-                            move |app: &mut Self| {
-                                let popup_id = app.next_popup_id();
-                                let mut popup_settings = app.core.applet.get_popup_settings(
-                                    app.core.main_window_id().unwrap(),
-                                    popup_id,
-                                    None,
-                                    None,
-                                    None,
-                                );
-                                popup_settings.close_with_children = false;
-
-                                if matches!(
-                                    app.core.applet.anchor,
-                                    PanelAnchor::Left | PanelAnchor::Right
-                                ) {
-                                    let suggested_size = app.core.applet.suggested_size(true).1
-                                        + 2 * app.core.applet.suggested_padding(true).1;
-                                    popup_settings.positioner.anchor_rect.y =
-                                        overflow_index as i32 * suggested_size as i32;
-                                } else {
-                                    let suggested_size = app.core.applet.suggested_size(true).0
-                                        + 2 * app.core.applet.suggested_padding(true).0;
-                                    popup_settings.positioner.anchor_rect.x =
-                                        overflow_index as i32 * suggested_size as i32;
-                                }
-
-                                app.overflow_popup = Some(popup_id);
-                                popup_settings
-                            },
-                            None,
-                        ));
-                    return popup_task;
-                } else {
-                    return Task::none();
                 }
+                self.open_overflow()
             }
             Msg::HoveredOverflow => {
                 self.hovered_menu = None;
@@ -481,41 +499,10 @@ impl cosmic::Application for App {
                 } else {
                     return Task::none();
                 }
-                let Some(i) = self.overflow_index() else {
-                    return Task::batch(cmds);
-                };
-                let popup_task = cosmic::surface::surface_task(cosmic::surface::action::app_popup(
-                    |_| Default::default(),
-                    move |app: &mut Self| {
-                        let popup_id = app.next_popup_id();
-                        let mut popup_settings = app.core.applet.get_popup_settings(
-                            app.core.main_window_id().unwrap(),
-                            popup_id,
-                            None,
-                            None,
-                            None,
-                        );
-                        app.popup = Some(popup_id);
-
-                        if matches!(
-                            app.core.applet.anchor,
-                            PanelAnchor::Left | PanelAnchor::Right
-                        ) {
-                            let suggested_size = app.core.applet.suggested_size(false).1
-                                + 2 * app.core.applet.suggested_padding(false).1;
-                            popup_settings.positioner.anchor_rect.y =
-                                i as i32 * suggested_size as i32;
-                        } else {
-                            let suggested_size = app.core.applet.suggested_size(false).0
-                                + 2 * app.core.applet.suggested_padding(false).1;
-                            popup_settings.positioner.anchor_rect.x =
-                                i as i32 * suggested_size as i32;
-                        }
-                        popup_settings
-                    },
-                    None,
-                ));
-                cmds.push(popup_task);
+                // WMDE: the menu gives way to the overflow popup. It used to open again at the
+                // overflow button.
+                self.open_menu = None;
+                cmds.push(self.open_overflow());
                 Task::batch(cmds)
             }
         }
@@ -548,13 +535,7 @@ impl cosmic::Application for App {
             .menus
             .iter()
             .take(overflow_index.unwrap_or(self.menus.len()))
-            .map(|(id, menu)| {
-                mouse_area(menu_icon_button(&self.core.applet, menu).on_press(Msg::Activate(*id)))
-                    .on_right_press(Msg::TogglePopup(*id))
-                    .on_enter(Msg::Hovered(Some(*id)))
-                    .on_exit(Msg::Hovered(None))
-                    .into()
-            });
+            .map(|(id, menu)| self.tray_icon(*id, menu));
 
         let overflow_button = overflow_index.map(|_| {
             let chevron = mouse_area(
@@ -734,6 +715,27 @@ pub fn main() -> iced::Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Closed with a click elsewhere, with Escape or by another applet, the overflow popup has
+    /// to open with the first click on its button.
+    #[test]
+    fn an_overflow_popup_closed_from_outside_is_forgotten() {
+        let overflow = window::Id::unique();
+        let menu = window::Id::unique();
+        let mut app = App {
+            overflow_popup: Some(overflow),
+            popup: Some(menu),
+            open_menu: Some(1),
+            ..App::default()
+        };
+
+        let _ = cosmic::Application::update(&mut app, Msg::Closed(menu));
+        assert_eq!((app.popup, app.open_menu), (None, None));
+        assert_eq!(app.overflow_popup, Some(overflow));
+
+        let _ = cosmic::Application::update(&mut app, Msg::Closed(overflow));
+        assert_eq!(app.overflow_popup, None);
+    }
 
     #[test]
     fn discrete_scroll_prefers_vertical_delta() {
