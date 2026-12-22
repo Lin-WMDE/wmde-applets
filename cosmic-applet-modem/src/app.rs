@@ -41,6 +41,8 @@ struct App {
     popup: Option<window::Id>,
     token_tx: Option<calloop::channel::Sender<TokenRequest>>,
     device: Option<Device>,
+    /// The message that was being written when the modem went. A modem may be back in a moment.
+    left: Option<Draft>,
     /// Counts the modems, so that an answer of one that is gone is not taken for the next.
     count: u64,
 }
@@ -243,9 +245,9 @@ impl App {
             return Task::none();
         };
         match &device.draft {
+            _ if device.status.need.is_some() => text_input::focus(Id::new(PIN_INPUT)),
             Some(draft) if draft.to.is_empty() => text_input::focus(Id::new(TO_INPUT)),
             Some(_) => iced::widget::operation::focus(Id::new(TEXT_INPUT)),
-            None if device.status.need.is_some() => text_input::focus(Id::new(PIN_INPUT)),
             None => Task::none(),
         }
     }
@@ -254,10 +256,15 @@ impl App {
         match (event, &mut self.device) {
             (Event::Added(modem), _) => {
                 self.count += 1;
-                self.device = Some(Device::new(modem));
+                let mut device = Device::new(modem);
+                device.draft = self.left.take();
+                self.device = Some(device);
             }
             (Event::Removed, _) => {
-                self.device = None;
+                self.left = self.device.take().and_then(|device| device.draft);
+                if let Some(draft) = &mut self.left {
+                    draft.sending = false;
+                }
                 if let Some(popup) = self.popup.take() {
                     return destroy_popup(popup);
                 }

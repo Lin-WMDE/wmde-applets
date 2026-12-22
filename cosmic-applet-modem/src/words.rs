@@ -21,6 +21,12 @@ pub fn title(status: &Status) -> String {
     match (&status.operator, status.need) {
         (_, Some(need)) => self::need(need),
         (Some(operator), None) => operator.clone(),
+        // In a network that did not give its name.
+        (None, None)
+            if status.generation.is_some() || status.connection == Connection::Connected =>
+        {
+            fl!("modem")
+        }
         (None, None) => fl!("no-network"),
     }
 }
@@ -30,21 +36,23 @@ pub fn state(status: &Status) -> String {
     let connection = match (status.connection, status.data) {
         (Connection::Connected, _) => fl!("connected"),
         (Connection::Connecting, _) => fl!("connecting"),
-        (Connection::Offline, Some(data)) if !data.on => fl!("internet-off"),
-        (Connection::Offline, Some(data)) if status.roaming && !data.roaming => {
-            fl!("internet-off-roaming")
+        (Connection::Offline, Some(data)) if !data.on || (status.roaming && !data.roaming) => {
+            fl!("internet-off")
         }
         (Connection::Offline, _) => fl!("not-connected"),
     };
     let roaming = status.roaming.then(|| fl!("roaming"));
-    status
+    let line = status
         .generation
         .map(|now| generation(now).to_owned())
         .into_iter()
         .chain(roaming)
         .chain([connection])
         .collect::<Vec<_>>()
-        .join(", ")
+        .join(", ");
+    let mut rest = line.chars();
+    let first = rest.next().map(|c| c.to_uppercase().to_string());
+    first.unwrap_or_default() + rest.as_str()
 }
 
 pub fn tooltip(status: &Status) -> String {
@@ -133,6 +141,8 @@ pub fn number(text: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use wmde_modem::Data;
+
     use super::*;
 
     #[test]
@@ -159,6 +169,43 @@ mod tests {
         assert_eq!(number("+"), None);
         assert_eq!(number(""), None);
         assert_eq!(number("1+2"), None);
+    }
+
+    #[test]
+    fn the_state_says_why_there_is_no_internet() {
+        let data = |on, roaming| Some(Data { on, roaming });
+        let mut status = Status {
+            operator: Some("Vodafone UA".into()),
+            generation: Some(Generation::G4),
+            data: data(true, false),
+            ..Status::default()
+        };
+        assert_eq!(state(&status), "4G, not connected");
+        assert_eq!(tooltip(&status), "Vodafone UA, 4G");
+        status.connection = Connection::Connected;
+        assert_eq!(state(&status), "4G, connected");
+        status.connection = Connection::Offline;
+        status.roaming = true;
+        assert_eq!(state(&status), "4G, roaming, internet is off");
+        status.data = data(true, true);
+        assert_eq!(state(&status), "4G, roaming, not connected");
+        status.data = data(false, true);
+        assert_eq!(state(&status), "4G, roaming, internet is off");
+        status.generation = None;
+        assert_eq!(state(&status), "Roaming, internet is off");
+        status.need = Some(Need::Pin { attempts: Some(3) });
+        assert_eq!(tooltip(&status), "SIM card is locked");
+    }
+
+    #[test]
+    fn a_network_without_a_name_is_still_one() {
+        let mut status = Status::default();
+        assert_eq!(title(&status), "No network");
+        status.connection = Connection::Connected;
+        assert_eq!(title(&status), "Modem");
+        status.connection = Connection::Offline;
+        status.generation = Some(Generation::G3);
+        assert_eq!(title(&status), "Modem");
     }
 
     #[test]

@@ -9,12 +9,12 @@ delete = Delete
 ## Status
 
 no-network = No network
-connected = Connected
-connecting = Connecting...
-not-connected = Not connected
-internet-off = Internet is off
-internet-off-roaming = internet is off
-roaming = Roaming
+# Told in one line after the kind of network; the first one gets a capital letter.
+connected = connected
+connecting = connecting...
+not-connected = not connected
+internet-off = internet is off
+roaming = roaming
 
 ## What the modem needs
 

@@ -9,12 +9,12 @@ delete = Видалити
 ## Status
 
 no-network = Немає мережі
-connected = Підключено
-connecting = Підключення...
-not-connected = Не підключено
-internet-off = Інтернет вимкнено
-internet-off-roaming = інтернет вимкнено
-roaming = Роумінг
+# Told in one line after the kind of network; the first one gets a capital letter.
+connected = підключено
+connecting = підключення...
+not-connected = не підключено
+internet-off = інтернет вимкнено
+roaming = роумінг
 
 ## What the modem needs
 

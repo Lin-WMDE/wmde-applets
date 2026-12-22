@@ -34,8 +34,8 @@ impl Device {
     pub fn view(&self) -> Element<'_, Message> {
         let mut content = column::with_capacity(12).push(self.header());
         content = match (&self.draft, self.status.need) {
-            (Some(draft), _) => content.push(line()).push(draft.view()),
-            (None, Some(need)) => content.push(self.need(need)),
+            (_, Some(need)) => content.push(self.need(need)),
+            (Some(draft), None) => content.push(line()).push(draft.view()),
             (None, None) => content
                 .push(self.internet())
                 .push(line())
