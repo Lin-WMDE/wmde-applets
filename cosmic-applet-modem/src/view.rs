@@ -6,14 +6,15 @@ use cosmic::{
     Element,
     applet::{menu_button, padded_control},
     iced::{
-        Alignment, Length,
+        Alignment, Border, Color, Length,
         advanced::text::{Ellipsize, EllipsizeHeightLimit, Wrapping},
     },
     theme,
     widget::{
         Column, Id, button, checkbox, column, divider, icon, indeterminate_circular, row,
-        scrollable, secure_input, selectable_text, text, text_editor::text_editor, text_input,
-        toggler,
+        scrollable, secure_input, selectable_text, text,
+        text_editor::{self, text_editor},
+        text_input, toggler,
     },
 };
 use wmde_modem::{Need, Sms};
@@ -210,6 +211,8 @@ impl Draft {
             .placeholder(fl!("sms-text"))
             .size(12)
             .height(Length::Fixed(EDITOR_HEIGHT))
+            .padding(8)
+            .style(editor_style)
             .on_action(|action| ask(Ask::TextInput(action)));
         let written = self.text.text();
         let count = fl!("sms-parts", count = words::parts(written.trim_end()));
@@ -344,4 +347,32 @@ fn limited<'a>(content: impl Into<Element<'a, Message>>, height: f32) -> Element
     cosmic::widget::container(scrollable(content))
         .max_height(height)
         .into()
+}
+
+/// The look of the text fields next to it; its own has twice their border.
+fn editor_style(theme: &theme::Theme, status: text_editor::Status) -> text_editor::Style {
+    let cosmic = theme.cosmic();
+    let container = theme.current_container();
+    let border = match status {
+        text_editor::Status::Focused { .. } => cosmic.accent.base,
+        _ => container.component.divider,
+    };
+    text_editor::Style {
+        background: Color {
+            a: 0.25,
+            ..container.small_widget.into()
+        }
+        .into(),
+        border: Border {
+            radius: cosmic.corner_radii.radius_s.into(),
+            width: 2.0,
+            color: border.into(),
+        },
+        placeholder: Color {
+            a: 0.7,
+            ..container.on.into()
+        },
+        value: container.on.into(),
+        selection: cosmic.accent_color().into(),
+    }
 }

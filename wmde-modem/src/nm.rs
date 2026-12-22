@@ -17,6 +17,10 @@ const DEVICE: &str = "org.freedesktop.NetworkManager.Device";
 const PROFILE: &str = "org.freedesktop.NetworkManager.Settings.Connection";
 const ACTIVE: &str = "org.freedesktop.NetworkManager.Connection.Active";
 
+/// `NMSettingsUpdate2Flags`: written to the disk, and not connected before we ask for it.
+const TO_DISK: u32 = 0x1;
+const BLOCK_AUTOCONNECT: u32 = 0x20;
+
 type Settings = HashMap<String, HashMap<String, OwnedVariant>>;
 
 /// The network device of the modem with the profiles it can come online by.
@@ -57,6 +61,10 @@ impl Profile {
 
     /// Writes one flag. NetworkManager keeps the secrets, which are not among the settings it
     /// gives out.
+    ///
+    /// It connects by a profile that has been written, so [`activate`] never comes right after
+    /// this one: the second activation breaks off the first, and NetworkManager 1.58 crashes
+    /// when that happens while it looks for the access point.
     async fn set(
         &mut self,
         connection: &zbus::Connection,
@@ -64,13 +72,28 @@ impl Profile {
         key: &str,
         value: bool,
     ) -> Result<(), Error> {
+        self.write(connection, section, key, value, TO_DISK).await
+    }
+
+    async fn write(
+        &mut self,
+        connection: &zbus::Connection,
+        section: &str,
+        key: &str,
+        value: bool,
+        flags: u32,
+    ) -> Result<(), Error> {
         let value = OwnedVariant::try_from(Variant::from(value)).map_err(Error::from)?;
         self.settings
             .entry(section.to_owned())
             .or_default()
             .insert(key.to_owned(), value);
         let profile = proxy(connection, self.path.as_str(), PROFILE).await?;
-        Ok(profile.call("Update", &(&self.settings,)).await?)
+        let nothing = HashMap::<&str, Variant<'_>>::new();
+        let _: HashMap<String, OwnedVariant> = profile
+            .call("Update2", &(&self.settings, flags, nothing))
+            .await?;
+        Ok(())
     }
 }
 
@@ -92,16 +115,17 @@ pub(crate) async fn set_data(
 ) -> Result<(), Error> {
     let mut device = device(connection, modem).await?.ok_or(Error::Unsupported)?;
     if on {
+        let activated = match &device.active {
+            Some(_) => Ok(()),
+            None => activate(connection, &device).await,
+        };
         let profile = device.profiles.first_mut().ok_or(Error::Unsupported)?;
         if !profile.autoconnect() {
             profile
                 .set(connection, "connection", "autoconnect", true)
                 .await?;
         }
-        if device.active.is_none() {
-            activate(connection, &device).await?;
-        }
-        return Ok(());
+        return activated;
     }
     // Any profile left would bring the modem online again.
     for profile in &mut device.profiles {
@@ -122,20 +146,35 @@ pub(crate) async fn set_roaming(
     abroad: bool,
 ) -> Result<(), Error> {
     let mut device = device(connection, modem).await?.ok_or(Error::Unsupported)?;
+    let wanted = device
+        .profiles
+        .first()
+        .ok_or(Error::Unsupported)?
+        .autoconnect();
+    let online = device.active.is_some();
+    if abroad && online && !allowed {
+        // The profile is only looked at when a connection is made.
+        disconnect(connection, &device).await?;
+    }
+    // Asked for even when the answer is no: after a disconnect by request NetworkManager would
+    // not try by itself any more, not at home either.
+    let activating = abroad && wanted && online != allowed;
+    let flags = if activating {
+        TO_DISK | BLOCK_AUTOCONNECT
+    } else {
+        TO_DISK
+    };
     for profile in &mut device.profiles {
         if profile.home_only() == allowed {
             profile
-                .set(connection, "gsm", "home-only", !allowed)
+                .write(connection, "gsm", "home-only", !allowed, flags)
                 .await?;
         }
     }
-    let profile = device.profiles.first().ok_or(Error::Unsupported)?;
-    match (allowed, abroad, &device.active) {
-        // The profile is only looked at when a connection is made.
-        (false, true, Some(_)) => disconnect(connection, &device).await,
-        (true, true, None) if profile.autoconnect() => activate(connection, &device).await,
-        _ => Ok(()),
+    if activating {
+        activate(connection, &device).await?;
     }
+    Ok(())
 }
 
 async fn activate(connection: &zbus::Connection, device: &Device) -> Result<(), Error> {

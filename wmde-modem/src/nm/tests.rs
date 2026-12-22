@@ -32,6 +32,7 @@ struct Shared {
 }
 
 type State = Arc<Mutex<Shared>>;
+type Settings2 = HashMap<String, OwnedVariant>;
 
 struct Manager(State);
 
@@ -105,10 +106,17 @@ impl FakeProfile {
         self.0.lock().unwrap().profiles[self.1].clone()
     }
 
-    fn update(&self, settings: Settings) {
+    fn update2(&self, settings: Settings, flags: u32, _args: Settings2) -> Settings2 {
+        assert_eq!(flags & TO_DISK, TO_DISK);
+        let held = if flags & BLOCK_AUTOCONNECT == 0 {
+            ""
+        } else {
+            " held"
+        };
         let mut state = self.0.lock().unwrap();
         state.profiles.insert(self.1.into(), settings);
-        state.calls.push(format!("update {}", self.1));
+        state.calls.push(format!("update {}{held}", self.1));
+        Settings2::new()
     }
 }
 
@@ -194,7 +202,7 @@ async fn the_switch_connects_and_remembers() {
     set_data(&client, MODEM, true).await.unwrap();
     assert_eq!(
         calls(&state),
-        [format!("update {SHIPPED}"), format!("up {SHIPPED}")]
+        [format!("up {SHIPPED}"), format!("update {SHIPPED}")]
     );
     assert_eq!(
         data().await,
@@ -216,7 +224,7 @@ async fn every_profile_is_switched_off_and_the_last_used_one_on() {
     set_data(&client, MODEM, true).await.unwrap();
     assert_eq!(
         calls(&state),
-        [format!("update {OWN}"), format!("up {OWN}")]
+        [format!("up {OWN}"), format!("update {OWN}")]
     );
 }
 
@@ -237,10 +245,19 @@ async fn roaming_takes_effect_abroad_at_once() {
     set_roaming(&client, MODEM, true, true).await.unwrap();
     assert_eq!(calls(&state), [format!("up {SHIPPED}")]);
     set_roaming(&client, MODEM, false, true).await.unwrap();
-    assert_eq!(calls(&state), [format!("update {SHIPPED}"), "down".into()]);
+    let held = format!("update {SHIPPED} held");
+    let up = format!("up {SHIPPED}");
+    assert_eq!(calls(&state), ["down".into(), held.clone(), up.clone()]);
+    // The modem refuses.
+    state.lock().unwrap().active = None;
+
+    // NetworkManager is not to connect by itself just before we ask it to.
+    set_roaming(&client, MODEM, true, true).await.unwrap();
+    assert_eq!(calls(&state), [held, up]);
 
     // Not against a data switch that is off.
     set_data(&client, MODEM, false).await.unwrap();
+    set_roaming(&client, MODEM, false, true).await.unwrap();
     calls(&state);
     set_roaming(&client, MODEM, true, true).await.unwrap();
     assert_eq!(calls(&state), [format!("update {SHIPPED}")]);
