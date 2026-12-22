@@ -4,7 +4,13 @@
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 fn main() -> cosmic::iced::Result {
-    tracing_subscriber::fmt().with_env_filter("warn").init();
+    // The panel takes stderr for errors. What comes on stdout it logs as info, and that is off
+    // by default: the journal had no word of what an applet complained about.
+    tracing_subscriber::fmt()
+        .with_env_filter("warn")
+        .with_writer(std::io::stderr)
+        .with_ansi(false)
+        .init();
     let _ = tracing_log::LogTracer::init();
 
     let Some(applet) = std::env::args().next() else {
