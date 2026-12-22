@@ -226,7 +226,7 @@ impl Draft {
             .push(text::heading(fl!("sms-new")))
             .push(to)
             .push(editor)
-            .push_maybe(self.error.as_ref().map(failure))
+            .push_maybe(self.error.as_ref().map(|err| alarm(words::send_error(err))))
             .push_maybe(self.sending.then(|| waiting(fl!("sms-sending"))))
             .push(
                 row::with_capacity(3)
@@ -338,8 +338,12 @@ fn waiting<'a>(words: String) -> Element<'a, Message> {
 }
 
 fn failure<'a>(error: &wmde_modem::Error) -> Element<'a, Message> {
+    alarm(words::error(error))
+}
+
+fn alarm<'a>(words: String) -> Element<'a, Message> {
     let color = theme::active().cosmic().destructive_text_color();
-    text::body(words::error(error))
+    text::body(words)
         .class(theme::Text::Color(color.into()))
         .into()
 }

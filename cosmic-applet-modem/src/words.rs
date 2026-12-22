@@ -81,7 +81,18 @@ pub fn error(error: &Error) -> String {
         Error::NoReply => fl!("error-no-reply"),
         Error::Denied => fl!("error-denied"),
         Error::WrongPin => fl!("error-wrong-pin"),
-        Error::Refused(code) => fl!("error-refused", code = code.as_str()),
+        // ModemManager gives a name in English, only the number of a HiLink modem is for the user.
+        Error::Refused(code) if code.parse::<u32>().is_ok() => {
+            fl!("error-refused-code", code = code.as_str())
+        }
+        Error::Refused(_) => fl!("error-refused"),
+    }
+}
+
+pub fn send_error(error: &Error) -> String {
+    match error {
+        Error::Refused(_) => fl!("error-send-refused"),
+        error => self::error(error),
     }
 }
 
@@ -169,6 +180,16 @@ mod tests {
         assert_eq!(number("+"), None);
         assert_eq!(number(""), None);
         assert_eq!(number("1+2"), None);
+    }
+
+    #[test]
+    fn a_refusal_shows_no_names() {
+        let name = Error::Refused("Unknown".into());
+        let code = Error::Refused("113004".into());
+        assert_eq!(error(&name), "The modem or the network refused.");
+        assert!(error(&code).contains("113004"));
+        assert!(send_error(&name).starts_with("The network did not accept the message."));
+        assert_eq!(send_error(&Error::NoReply), error(&Error::NoReply));
     }
 
     #[test]

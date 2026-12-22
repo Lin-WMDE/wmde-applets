@@ -75,4 +75,6 @@ error-unsupported = This modem cannot do that.
 error-no-reply = The network did not answer.
 error-denied = You are not allowed to do that.
 error-wrong-pin = Wrong PIN code.
-error-refused = The modem or the network refused: { $code }
+error-refused = The modem or the network refused.
+error-refused-code = The modem or the network refused, code { $code }.
+error-send-refused = The network did not accept the message. Check the balance and whether this number may send SMS.

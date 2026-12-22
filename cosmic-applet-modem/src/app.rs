@@ -220,6 +220,21 @@ pub enum Answer {
     Deleted(Result<(), Error>),
 }
 
+impl Answer {
+    /// The window has no names of errors, they are for the log.
+    fn log_failure(&self) {
+        let (action, error) = match self {
+            Self::Internet(_, Err(err)) => ("switching the internet", err),
+            Self::Pin(Err(err)) => ("entering the PIN code", err),
+            Self::Ussd(Err(err)) => ("a USSD request", err),
+            Self::Sent(_, Err(err)) => ("sending a message", err),
+            Self::Deleted(Err(err)) => ("deleting a message", err),
+            _ => return,
+        };
+        tracing::warn!("{action} failed: {error}");
+    }
+}
+
 impl App {
     fn toggle_popup(&mut self) -> app::Task<Message> {
         if let Some(popup) = self.popup.take() {
@@ -417,6 +432,7 @@ impl App {
     }
 
     fn answer(&mut self, answer: Answer) -> app::Task<Message> {
+        answer.log_failure();
         let Some(device) = &mut self.device else {
             return Task::none();
         };
