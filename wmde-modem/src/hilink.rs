@@ -14,11 +14,12 @@ use std::net::Ipv4Addr;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, OnceCell};
 use tokio::time::{Instant, sleep};
 
 use crate::{
-    Bars, Connection, Error, Generation, Need, Sms, SmsId, Status, Time, UssdReply, sort_messages,
+    Abilities, Bars, Connection, Error, Generation, Need, Sms, SmsId, Status, Time, UssdReply,
+    sort_messages,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -29,6 +30,7 @@ const USSD_PERIOD: Duration = Duration::from_millis(700);
 const PAGE: u32 = 20;
 
 const TOKEN: &str = "__requestverificationtoken";
+const COOKIE: &str = "SessionID=";
 
 /// What a request comes back with. Header names are lower case.
 #[derive(Clone, Default)]
@@ -53,12 +55,14 @@ pub(crate) struct Http {
 }
 
 impl Http {
-    pub(crate) fn new(address: Ipv4Addr) -> Result<Self, Error> {
+    pub(crate) fn new(card: &str, address: Ipv4Addr) -> Result<Self, Error> {
         let client = reqwest::Client::builder()
             .timeout(TIMEOUT)
             // The stick is on the local link: no proxy, and no following it anywhere else.
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
+            // With the card down the address would be looked for through the other routes.
+            .interface(card)
             .build()
             .map_err(|_| Error::Unreachable)?;
         Ok(Self {
@@ -80,7 +84,10 @@ impl Transport for Http {
             Some(body) => self
                 .client
                 .post(url)
-                .header("Content-Type", "application/xml")
+                .header(
+                    "Content-Type",
+                    "application/x-www-form-urlencoded; charset=UTF-8",
+                )
                 .body(body),
             None => self.client.get(url),
         };
@@ -120,10 +127,10 @@ impl std::ops::Deref for Modem {
 }
 
 impl Modem {
-    /// The stick at `address`, if there is one: anything else does not answer the first request
-    /// the way a stick does.
-    pub(crate) async fn find(address: Ipv4Addr) -> Option<Self> {
-        let client = Client::new(Http::new(address).ok()?);
+    /// The stick behind the network card, if there is one: anything else does not answer the
+    /// first request the way a stick does.
+    pub(crate) async fn find(card: &str, address: Ipv4Addr) -> Option<Self> {
+        let client = Client::new(Http::new(card, address).ok()?);
         client.open_session().await.ok()?;
         Some(Self(Arc::new(client)))
     }
@@ -132,6 +139,8 @@ impl Modem {
 pub(crate) struct Client<T> {
     transport: T,
     session: Mutex<Session>,
+    /// Set in the firmware, so asked for once.
+    abilities: OnceCell<Abilities>,
 }
 
 #[derive(Default)]
@@ -145,6 +154,7 @@ impl<T: Transport> Client<T> {
         Self {
             transport,
             session: Mutex::default(),
+            abilities: OnceCell::new(),
         }
     }
 
@@ -161,6 +171,11 @@ impl<T: Transport> Client<T> {
         let fields = Fields::parse(&answer.body)?;
         let cookie = fields.text("SesInfo").ok_or(Error::Unsupported)?;
         let token = fields.text("TokInfo").ok_or(Error::Unsupported)?;
+        // Some firmware gives the whole cookie, some its value only.
+        let cookie = match cookie.starts_with(COOKIE) {
+            true => cookie,
+            false => format!("{COOKIE}{cookie}"),
+        };
         *session = Session {
             cookie: Some(cookie),
             tokens: vec![token],
@@ -211,11 +226,48 @@ impl<T: Transport> Client<T> {
     }
 
     pub(crate) async fn status(&self) -> Result<Status, Error> {
-        let monitoring = self.get("monitoring/status").await?;
-        // The rest is best effort: a stick without one of these still shows its signal.
+        // Everything but a stick that is gone or closed is best effort: what one page does not
+        // tell, another one may, and the rest stays unknown.
+        let monitoring = match self.get("monitoring/status").await {
+            Ok(monitoring) => Some(monitoring),
+            Err(err @ (Error::Unreachable | Error::Needs(_))) => return Err(err),
+            Err(_) => None,
+        };
         let pin = self.get("pin/status").await.unwrap_or_default();
         let plmn = self.get("net/current-plmn").await.unwrap_or_default();
-        Ok(status(&monitoring, &pin, &plmn))
+        let mut status = status(
+            monitoring.as_ref().unwrap_or(&Fields::default()),
+            &pin,
+            &plmn,
+        );
+        if monitoring.is_none() {
+            let device = self.get("device/information").await.unwrap_or_default();
+            if device.text("WanIPAddress").is_some() {
+                status.connection = Connection::Connected;
+            }
+        }
+        if status.signal.is_none() && status.need.is_none() {
+            let signal = self.get("device/signal").await.unwrap_or_default();
+            status.signal = measured(&signal);
+        }
+        status.can = self.abilities().await;
+        Ok(status)
+    }
+
+    async fn abilities(&self) -> Abilities {
+        let asked = self.abilities.get_or_try_init(|| async {
+            let switches = self.get("global/module-switch").await?;
+            // A firmware that does not name one says nothing against it.
+            let on = |name| switches.number(name) != Some(0);
+            Ok::<_, Error>(Abilities {
+                sms: on("sms_enabled"),
+                ussd: on("ussd_enabled"),
+            })
+        });
+        asked.await.copied().unwrap_or(Abilities {
+            sms: true,
+            ussd: true,
+        })
     }
 
     /// The received messages, the newest first.
@@ -408,7 +460,26 @@ fn status(monitoring: &Fields, pin: &Fields, plmn: &Fields) -> Status {
             _ => Connection::Offline,
         },
         need,
+        can: Abilities::default(),
     }
+}
+
+/// The bars for a measured signal, by the thresholds Android draws its own: the reference
+/// signal of LTE, the whole received power in older networks.
+fn measured(signal: &Fields) -> Option<Bars> {
+    // `-103dBm`: the unit is a part of the value, and `>=` or a fraction may be as well.
+    let dbm = |name: &str| {
+        let text = signal.text(name)?;
+        let number = text.trim_start_matches(['>', '<', '=']);
+        let number = number.trim_end_matches(|c: char| c.is_alphabetic());
+        number.parse::<f32>().ok()
+    };
+    let (value, steps) = match signal.number("mode") {
+        Some(7) => (dbm("rsrp")?, [-128.0, -118.0, -108.0, -98.0]),
+        _ => (dbm("rssi")?, [-107.0, -103.0, -97.0, -89.0]),
+    };
+    let bars = steps.iter().filter(|step| value >= **step).count();
+    Bars::of(bars as u32, u32::from(Bars::MAX))
 }
 
 /// The access technology numbers of 3GPP TS 27.007, `+COPS`.

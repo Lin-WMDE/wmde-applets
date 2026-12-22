@@ -31,6 +31,15 @@ pub struct Status {
     pub connection: Connection,
     /// What has to be done before the modem works.
     pub need: Option<Need>,
+    pub can: Abilities,
+}
+
+/// What this modem can do right now. Not every one has everything: some firmware comes without
+/// USSD, and ModemManager offers neither before the SIM card is unlocked.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Abilities {
+    pub sms: bool,
+    pub ussd: bool,
 }
 
 /// Signal strength as the bars of an icon, 0 to [`Bars::MAX`].

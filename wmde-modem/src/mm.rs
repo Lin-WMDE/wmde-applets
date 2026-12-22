@@ -15,8 +15,8 @@ use tokio::time::timeout;
 use zbus::{DBusError, MatchRule, MessageStream, OwnedObjectPath, OwnedVariant, Proxy, Variant};
 
 use crate::{
-    Bars, Connection, Error, Event, Generation, Inbox, Need, Sms, SmsId, Status, Time, UssdReply,
-    sort_messages,
+    Abilities, Bars, Connection, Error, Event, Generation, Inbox, Need, Sms, SmsId, Status, Time,
+    UssdReply, sort_messages,
 };
 
 pub(crate) const BUS: &str = "org.freedesktop.ModemManager1";
@@ -295,6 +295,11 @@ fn status(interfaces: &Interfaces) -> Status {
             _ => Connection::Offline,
         },
         need,
+        // The interfaces come and go with what the modem can do.
+        can: Abilities {
+            sms: interfaces.contains_key(MESSAGING),
+            ussd: interfaces.contains_key(USSD),
+        },
     }
 }
 

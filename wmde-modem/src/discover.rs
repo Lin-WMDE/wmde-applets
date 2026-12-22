@@ -56,15 +56,15 @@ async fn search(events: &Sender<Event>) -> Result<(), Error> {
             continue;
         }
 
-        let addresses = stick_addresses();
-        for address in &addresses {
-            let Some(modem) = hilink::Modem::find(*address).await else {
+        let sticks = sticks();
+        for stick in &sticks {
+            let Some(modem) = hilink::Modem::find(&stick.0, stick.1).await else {
                 continue;
             };
             report(events, Event::Added(Modem(Backend::HiLink(modem.clone())))).await?;
             let result = tokio::select! {
                 result = watch_stick(&modem, events) => result,
-                () = gone(*address, &mut changes) => Ok(()),
+                () = gone(stick, &mut changes) => Ok(()),
             };
             report(events, Event::Removed).await?;
             result?;
@@ -72,7 +72,7 @@ async fn search(events: &Sender<Event>) -> Result<(), Error> {
         }
 
         // A USB network card that is no stick is left alone until the next change.
-        if !addresses.is_empty() && attempts > 0 {
+        if !sticks.is_empty() && attempts > 0 {
             attempts -= 1;
             sleep(RETRY).await;
             continue;
@@ -113,10 +113,10 @@ async fn changes(connection: &zbus::Connection) -> zbus::Result<SelectAll<BoxStr
     Ok(changes)
 }
 
-/// Returns once the route through `address` is no longer there.
-async fn gone(address: Ipv4Addr, changes: &mut SelectAll<BoxStream<'static, ()>>) {
+/// Returns once the route through the card of the stick is no longer there.
+async fn gone(stick: &(String, Ipv4Addr), changes: &mut SelectAll<BoxStream<'static, ()>>) {
     while changes.next().await.is_some() {
-        if !stick_addresses().contains(&address) {
+        if !sticks().contains(stick) {
             return;
         }
     }
@@ -126,6 +126,7 @@ async fn watch_stick(modem: &hilink::Modem, events: &Sender<Event>) -> Result<()
     let mut last: Option<Status> = None;
     let mut inbox = Inbox::default();
     let mut count = None;
+    let mut fresh = false;
     let mut lost = 0;
     for turn in 0u32.. {
         let mut result = Ok(());
@@ -147,8 +148,11 @@ async fn watch_stick(modem: &hilink::Modem, events: &Sender<Event>) -> Result<()
             }
         }
         match modem.message_count().await {
-            Ok(now) if count != Some(now) => {
+            Ok(now) if fresh || count != Some(now) => {
                 if let Ok(messages) = modem.messages().await {
+                    // The parts of a long message come in one after the other and add to the
+                    // same message, which does not change the count.
+                    fresh = count.is_some_and(|before| before != now);
                     count = Some(now);
                     for event in inbox.update(messages) {
                         report(events, event).await?;
@@ -173,13 +177,14 @@ async fn watch_stick(modem: &hilink::Modem, events: &Sender<Event>) -> Result<()
     Ok(())
 }
 
-/// The gateways of the USB network cards: a stick is one, with its web page at the address of
-/// the gateway.
-fn stick_addresses() -> Vec<Ipv4Addr> {
+/// The USB network cards with their gateways: a stick is one, with its web page at the address
+/// of the gateway. The usual 192.168.8.1 may as well be a stranger in the local network, so
+/// neither the address alone nor another card will do.
+fn sticks() -> Vec<(String, Ipv4Addr)> {
     let routes = std::fs::read_to_string("/proc/net/route").unwrap_or_default();
     gateways(&routes)
         .filter(|(card, address)| address.is_private() && is_usb(card))
-        .map(|(_, address)| address)
+        .map(|(card, address)| (card.to_owned(), address))
         .collect()
 }
 

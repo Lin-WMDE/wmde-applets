@@ -36,6 +36,7 @@ fn interfaces(state: i32) -> Interfaces {
                 ("RegistrationState".to_owned(), variant(1u32)),
             ]),
         ),
+        (MESSAGING.to_owned(), Properties::new()),
     ])
 }
 
@@ -57,6 +58,10 @@ fn a_connected_modem_shows_its_network() {
             roaming: false,
             connection: Connection::Connected,
             need: None,
+            can: Abilities {
+                sms: true,
+                ussd: false,
+            },
         }
     );
     assert_eq!(status(&interfaces(8)).connection, Connection::Offline);

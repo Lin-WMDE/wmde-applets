@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! Runs the client against answers in the markup of the web API.
+//! Runs the client against answers of the web API. The ones marked so were recorded on a live
+//! ZOWEE E3372-325, with every name, number and text made up.
 
 use std::collections::VecDeque;
 use std::sync::Mutex as StdMutex;
@@ -91,6 +92,10 @@ async fn a_working_stick_shows_its_network() {
         ("monitoring/status", MONITORING),
         ("pin/status", PIN_READY),
         ("net/current-plmn", PLMN),
+        (
+            "global/module-switch",
+            "<response><sms_enabled>1</sms_enabled></response>",
+        ),
     ]);
     assert_eq!(
         client.status().await.unwrap(),
@@ -101,6 +106,10 @@ async fn a_working_stick_shows_its_network() {
             roaming: false,
             connection: Connection::Connected,
             need: None,
+            can: Abilities {
+                sms: true,
+                ussd: true,
+            },
         }
     );
     assert!(
@@ -122,6 +131,7 @@ async fn a_locked_card_says_what_it_needs() {
                 "net/current-plmn",
                 "<response><State>1</State><FullName></FullName></response>",
             ),
+            ("global/module-switch", LIVE_SWITCHES),
         ]);
         let status = client.status().await.unwrap();
         assert_eq!(status.need, Some(need));
@@ -307,4 +317,129 @@ fn tokens_are_found_in_every_form() {
         ["a", "b"]
     );
     assert!(next_tokens(&[]).is_empty());
+}
+
+/// Recorded: the value of the cookie without its name.
+const LIVE_SESSION: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><response>\
+    <TokInfo>AbCdEfGhIjKlMnOpQrStUvWxYz012345</TokInfo><SesInfo>Zz0001</SesInfo></response>";
+/// Recorded.
+const LIVE_SWITCHES: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><response>\
+    <ussd_enabled>0</ussd_enabled><ussdmenuswitch_enabled>0</ussdmenuswitch_enabled>\
+    <bbou_enabled>1</bbou_enabled><sms_enabled>1</sms_enabled><sdcard_enabled>0</sdcard_enabled>\
+    </response>";
+/// Recorded: the units are a part of the values.
+const LIVE_SIGNAL: &str = "<response><rsrq>-18.5dB</rsrq><rsrp>-103dBm</rsrp>\
+    <rssi>-65dBm</rssi><sinr>-7dB</sinr><mode>7</mode><band>3</band></response>";
+/// Recorded.
+const LIVE_PLMN: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<response>\n<State>0</State>\n\
+    <FullName>Vodafone UA</FullName>\n<ShortName>Vodafone UA</ShortName>\n\
+    <Numeric>25501</Numeric>\n<Rat>7</Rat>\n<Spn></Spn>\n</response>";
+/// Recorded, cut to the elements of interest.
+const LIVE_DEVICE: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<response>\n\
+    <DeviceName>E3372-325</DeviceName>\n<Msisdn></Msisdn>\n\
+    <SoftwareVersion>3.0.3.61&#40;H057SP15C983&#41;</SoftwareVersion>\n\
+    <WanIPAddress>10.0.0.17</WanIPAddress>\n</response>";
+/// Recorded: tabs, an empty line and character entities.
+const LIVE_LIST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<response>
+<Count>2</Count>
+<Messages>
+
+		<Message>
+			<Smstat>0</Smstat>
+			<Index>40000</Index>
+			<Phone>1000</Phone>
+			<Content>Тестове повідомлення &#40;APN&#41;: internet.</Content>
+			<Date>2026-01-01 18:49:46</Date>
+			<Sca></Sca>
+			<SaveType>0</SaveType>
+			<Priority>0</Priority>
+			<SmsType>2</SmsType>
+		</Message>
+		<Message>
+			<Smstat>0</Smstat>
+			<Index>40002</Index>
+			<Phone>Operator</Phone>
+			<Content>Нагадування: сайт example.com&#x2F;pay</Content>
+			<Date>2026-01-01 08:09:49</Date>
+			<Sca></Sca>
+			<SaveType>0</SaveType>
+			<Priority>0</Priority>
+			<SmsType>2</SmsType>
+		</Message>
+	</Messages>
+</response>"#;
+
+/// The live stick refused this page without a session. Here it stays closed with one as well,
+/// and the state comes from the other pages.
+#[tokio::test]
+async fn the_live_stick_is_read_without_its_status_page() {
+    let client = client(&[
+        ("webserver/SesTokInfo", LIVE_SESSION),
+        ("monitoring/status", &error_body("100005")),
+        ("pin/status", &error_body("100002")),
+        ("net/current-plmn", LIVE_PLMN),
+        ("device/information", LIVE_DEVICE),
+        ("device/signal", LIVE_SIGNAL),
+        ("global/module-switch", LIVE_SWITCHES),
+        ("sms/sms-list", LIVE_LIST),
+    ]);
+    assert_eq!(
+        client.status().await.unwrap(),
+        Status {
+            operator: Some("Vodafone UA".into()),
+            signal: Bars::of(3, 4),
+            generation: Some(Generation::G4),
+            roaming: false,
+            connection: Connection::Connected,
+            need: None,
+            can: Abilities {
+                sms: true,
+                ussd: false,
+            },
+        }
+    );
+    let messages = client.messages().await.unwrap();
+    assert_eq!(messages[0].text, "Тестове повідомлення (APN): internet.");
+    assert_eq!(messages[1].text, "Нагадування: сайт example.com/pay");
+    assert_eq!(messages[1].from, "Operator");
+    let sent = sent(&client);
+    assert!(
+        sent[1..]
+            .iter()
+            .all(|sent| sent.cookie.as_deref() == Some("SessionID=Zz0001"))
+    );
+    assert_eq!(
+        sent.last().unwrap().token.as_deref(),
+        Some("AbCdEfGhIjKlMnOpQrStUvWxYz012345")
+    );
+}
+
+/// Recorded: `ussd/get` on a firmware without USSD.
+#[tokio::test(start_paused = true)]
+async fn a_firmware_without_ussd_says_so() {
+    let body = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<error>\n<code>100002</code>\n<message/>\n</error>";
+    let client = client(&[
+        ("webserver/SesTokInfo", LIVE_SESSION),
+        ("ussd/send", OK),
+        ("ussd/get", body),
+    ]);
+    assert_eq!(client.ussd("*101#").await, Err(Error::Unsupported));
+}
+
+#[test]
+fn a_measured_signal_becomes_bars() {
+    let bars = |mode: u32, name: &str, value: &str| {
+        let value = value.replace('>', "&gt;");
+        let body = format!("<response><mode>{mode}</mode><{name}>{value}</{name}></response>");
+        measured(&Fields::parse(&body).unwrap()).map(Bars::get)
+    };
+    assert_eq!(bars(7, "rsrp", "-90dBm"), Some(4));
+    assert_eq!(bars(7, "rsrp", "-103dBm"), Some(3));
+    assert_eq!(bars(7, "rsrp", "-125dBm"), Some(1));
+    assert_eq!(bars(7, "rsrp", "-140dBm"), Some(0));
+    assert_eq!(bars(2, "rssi", ">=-51dBm"), Some(4));
+    assert_eq!(bars(2, "rssi", "-104"), Some(1));
+    assert_eq!(bars(7, "rsrp", ""), None);
+    assert_eq!(bars(2, "rsrp", "-90dBm"), None);
 }
