@@ -1,0 +1,21 @@
+[package]
+name = "wmde-modem"
+version = "1.0.15"
+edition = "2024"
+license = "GPL-3.0-only"
+
+# One view of a mobile modem for whoever shows it, whatever the modem speaks: ModemManager over
+# D-Bus or the web API of a Huawei HiLink stick. No toolkit and no strings for the user here,
+# those live in the consumer.
+[dependencies]
+futures-util.workspace = true
+reqwest = { version = "0.12", default-features = false }
+roxmltree = "0.21"
+tokio.workspace = true
+tracing.workspace = true
+zbus = { workspace = true, features = ["proxy"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+# The tests put a ModemManager of their own at the other end of a socket.
+zbus = { workspace = true, features = ["p2p", "service"] }

@@ -8053,6 +8053,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "wmde-modem"
+version = "1.0.15"
+dependencies = [
+ "futures-util",
+ "reqwest",
+ "roxmltree 0.21.2",
+ "tokio",
+ "tracing",
+ "zbus 6.5.0",
+]
+
+[[package]]
 name = "wmde-sysmon"
 version = "1.0.15"
 dependencies = [
