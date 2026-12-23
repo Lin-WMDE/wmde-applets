@@ -250,7 +250,7 @@ fn layout_view<'a>(layout: &'a Layout, expanded: &[i32]) -> cosmic::Element<'a, 
             let is_submenu = i.children_display() == Some("submenu");
             let is_expanded = expanded.contains(&i.id());
 
-            let mut text = iced::widget::text(label).width(iced::Length::Fill);
+            let mut text = cosmic::widget::text(label).width(iced::Length::Fill);
             // WMDE: `menu_item` wraps the row in a container, which drops the text color of the
             // disabled button style, so a disabled item sets it itself.
             if !i.enabled() {

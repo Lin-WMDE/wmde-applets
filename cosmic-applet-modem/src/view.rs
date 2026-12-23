@@ -210,6 +210,7 @@ impl Draft {
         let editor = text_editor(&self.text)
             .id(Id::new(TEXT_INPUT))
             .placeholder(fl!("sms-text"))
+            .font(cosmic::font::default())
             .size(12)
             .height(Length::Fixed(EDITOR_HEIGHT))
             .padding(8)
