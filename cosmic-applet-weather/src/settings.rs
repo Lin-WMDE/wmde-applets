@@ -17,8 +17,9 @@ use crate::fl;
 use crate::localize::LANGUAGE_LOADER;
 use crate::weather::{self, CityMatch};
 use cosmic::{
-    ApplicationExt, Element, Task, app,
-    iced::{Alignment, Length, Limits},
+    ApplicationExt, Element, Task,
+    app::{self, WindowType},
+    iced::{Alignment, Length, Size},
     theme,
     widget::{Column, button, container, scrollable, text, text_input},
 };
@@ -26,10 +27,10 @@ use cosmic_applets_config::weather::WeatherAppletConfig;
 use cosmic_config::{ConfigSet, CosmicConfigEntry};
 use i18n_embed::LanguageLoader;
 
+const WINDOW: WindowType = WindowType::fixed(Size::new(480.0, 420.0));
+
 pub fn run() -> cosmic::iced::Result {
-    let settings = cosmic::app::Settings::default()
-        .size_limits(Limits::NONE.width(480.0).height(420.0))
-        .resizable(Some(0.0));
+    let settings = cosmic::app::Settings::default().window_type(WINDOW);
     cosmic::app::run::<SettingsApp>(settings, ())
 }
 

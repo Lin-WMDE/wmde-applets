@@ -16,13 +16,13 @@ use std::{
 
 use cosmic::{
     Element, Task,
-    app::{ApplicationExt, Chrome, Core, frame_class},
+    app::{ApplicationExt, Core, WindowAction, WindowType},
     iced::{
         Length, Subscription,
         keyboard::{self, Key, key::Named},
         window,
     },
-    widget::{self, autosize::autosize, button, column, container, secure_input, text},
+    widget::{self, button, column, secure_input, text},
 };
 use futures::channel::mpsc::{UnboundedSender, unbounded};
 use secure_string::SecureString;
@@ -162,17 +162,7 @@ impl cosmic::Application for SecretsDialog {
     }
 
     fn init(core: Core, request: Request) -> (Self, Task<cosmic::Action<Message>>) {
-        let mut settings = window::Settings {
-            resizable: false,
-            // Paired with `resizable`: the client side drag-resize handler reads only this
-            // border.
-            resize_border: 0,
-            decorations: false,
-            transparent: true,
-            ..Default::default()
-        };
-        settings.platform_specific.application_id = APP_ID.to_owned();
-        let (window, open) = window::open(settings);
+        let (window, open) = window::open(WindowType::Dialog.settings(APP_ID));
 
         let mut tasks = Vec::new();
         let mut first_field = None;
@@ -424,25 +414,17 @@ impl cosmic::Application for SecretsDialog {
             dialog = dialog.control(column::with_children(controls).spacing(spacing.space_xs));
         }
 
-        // The window sizes itself to its content, so it cannot take a preset's fixed-size
-        // frame. The title bar is pinned to the card's width: left to fill, it would take the
-        // whole of autosize's unbounded limits.
-        let content = container(column::with_children([
-            container(
-                Chrome::dialog(self.title.as_str(), Message::Cancel, Message::Drag)
-                    .header(&self.core, self.window),
-            )
-            .width(Length::Fixed(DIALOG_WIDTH))
-            .into(),
-            Element::from(dialog),
-        ]))
-        .padding(1)
-        .class(frame_class());
-
-        autosize(content, widget::Id::new(APP_ID))
-            .min_width(1.)
-            .min_height(1.)
-            .into()
+        WindowType::Dialog.view(
+            &self.core,
+            self.window,
+            self.title.as_str(),
+            |action| match action {
+                WindowAction::Drag => Message::Drag,
+                // The only button of a dialog's title bar is its Cancel.
+                _ => Message::Cancel,
+            },
+            dialog,
+        )
     }
 }
 
