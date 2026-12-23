@@ -19,15 +19,16 @@ use crate::weather::{self, CityMatch};
 use cosmic::{
     ApplicationExt, Element, Task,
     app::{self, WindowType},
-    iced::{Alignment, Length, Size},
+    iced::{Alignment, Length, Size, Subscription, window},
     theme,
-    widget::{Column, button, container, scrollable, text, text_input},
+    widget::{Column, Id, button, container, scrollable, text, text_input},
 };
 use cosmic_applets_config::weather::WeatherAppletConfig;
 use cosmic_config::{ConfigSet, CosmicConfigEntry};
 use i18n_embed::LanguageLoader;
 
 const WINDOW: WindowType = WindowType::fixed(Size::new(480.0, 420.0));
+const CITY_INPUT: &str = "weather-city";
 
 pub fn run() -> cosmic::iced::Result {
     let settings = cosmic::app::Settings::default().window_type(WINDOW);
@@ -47,6 +48,7 @@ struct SettingsApp {
 
 #[derive(Debug, Clone)]
 enum Message {
+    WindowOpened,
     CityQueryChanged(String),
     Search,
     SearchResults(Option<Vec<CityMatch>>),
@@ -124,6 +126,10 @@ impl cosmic::Application for SettingsApp {
         (app, task)
     }
 
+    fn subscription(&self) -> Subscription<Self::Message> {
+        window::open_events().map(|_| Message::WindowOpened)
+    }
+
     fn core(&self) -> &cosmic::app::Core {
         &self.core
     }
@@ -134,6 +140,9 @@ impl cosmic::Application for SettingsApp {
 
     fn update(&mut self, message: Self::Message) -> app::Task<Self::Message> {
         match message {
+            // Not from `init`: its tasks can run before the window exists, and a focus with no
+            // field to go to is lost.
+            Message::WindowOpened => return text_input::focus(Id::new(CITY_INPUT)),
             Message::CityQueryChanged(query) => {
                 self.city_query = query;
             }
@@ -180,6 +189,7 @@ impl cosmic::Application for SettingsApp {
 
         let search_row = cosmic::iced::widget::row![
             text_input(fl!("city-placeholder"), &self.city_query)
+                .id(Id::new(CITY_INPUT))
                 .on_input(Message::CityQueryChanged)
                 .on_submit(|_| Message::Search)
                 .width(Length::Fill),
