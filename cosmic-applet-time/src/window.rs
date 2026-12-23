@@ -821,12 +821,20 @@ fn date_button(day: i8, is_month: bool, is_day: bool, is_today: bool) -> Button<
         button::ButtonClass::Text
     };
 
+    // The container around the label replaces the text color of the button with its own, so
+    // the selected day and the days of the neighbouring months set theirs.
     let mut label = text::body(format!("{day}"));
     if is_day {
-        // The container around the label replaces the text color of the button with its own.
         label = label.class(theme::Text::Custom(|theme| {
             cosmic::iced::widget::text::Style {
                 color: Some(theme.cosmic().accent_button.on.into()),
+                ..Default::default()
+            }
+        }));
+    } else if !is_month {
+        label = label.class(theme::Text::Custom(|theme| {
+            cosmic::iced::widget::text::Style {
+                color: Some(theme.current_container().component.on_disabled.into()),
                 ..Default::default()
             }
         }));
