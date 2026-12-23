@@ -821,14 +821,21 @@ fn date_button(day: i8, is_month: bool, is_day: bool, is_today: bool) -> Button<
         button::ButtonClass::Text
     };
 
-    let button = button::custom(
-        text::body(format!("{day}"))
-            .apply(container)
-            .center(Length::Fill),
-    )
-    .class(style)
-    .height(Length::Fixed(44.0))
-    .width(Length::Fixed(44.0));
+    let mut label = text::body(format!("{day}"));
+    if is_day {
+        // The container around the label replaces the text color of the button with its own.
+        label = label.class(theme::Text::Custom(|theme| {
+            cosmic::iced::widget::text::Style {
+                color: Some(theme.cosmic().accent_button.on.into()),
+                ..Default::default()
+            }
+        }));
+    }
+
+    let button = button::custom(label.apply(container).center(Length::Fill))
+        .class(style)
+        .height(Length::Fixed(44.0))
+        .width(Length::Fixed(44.0));
 
     if is_month {
         button.on_press(Message::SelectDay(day))
