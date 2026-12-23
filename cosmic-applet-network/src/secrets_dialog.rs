@@ -401,11 +401,13 @@ impl cosmic::Application for SecretsDialog {
                     }
                     dialog = dialog.secondary_action(cancel());
                 }
+                // Nothing is left to answer or to retry, so this step is an alert.
                 Step::Failed(error) => {
-                    dialog = dialog.body(fl!("openconnect-failed")).primary_action(
-                        button::standard(fl!("openconnect-close")).on_press(Message::Cancel),
-                    );
-                    controls.push(text::body(error.as_str()).into());
+                    let alert = widget::alert(fl!("openconnect-failed"), Message::Cancel)
+                        .body(error.as_str());
+                    // An alert has no width of its own to set.
+                    return self
+                        .window(widget::container(alert).width(Length::Fixed(DIALOG_WIDTH)));
                 }
             },
         }
@@ -414,21 +416,26 @@ impl cosmic::Application for SecretsDialog {
             dialog = dialog.control(column::with_children(controls).spacing(spacing.space_xs));
         }
 
+        self.window(dialog)
+    }
+}
+
+impl SecretsDialog {
+    /// Draws `content` in the window.
+    fn window<'a>(&'a self, content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
         WindowType::Dialog.view(
             &self.core,
             self.window,
             self.title.as_str(),
             |action| match action {
                 WindowAction::Drag => Message::Drag,
-                // The only button of a dialog's title bar is its Cancel.
+                // The only button of the title bar is Cancel, or OK once the sign-in failed.
                 _ => Message::Cancel,
             },
-            dialog,
+            content,
         )
     }
-}
 
-impl SecretsDialog {
     fn submit(&mut self) -> Task<cosmic::Action<Message>> {
         match &mut self.state {
             State::Fields { fields, .. } => {

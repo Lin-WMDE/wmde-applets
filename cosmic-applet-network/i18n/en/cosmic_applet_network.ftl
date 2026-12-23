@@ -44,7 +44,6 @@ openconnect-next = Next
 openconnect-untrusted = The certificate of server { $host } failed verification
 openconnect-trust = Trust
 openconnect-failed = Could not sign in
-openconnect-close = Close
 openconnect-no-server = The profile names no server
 
 # Secrets window opened by the applet's secret agent

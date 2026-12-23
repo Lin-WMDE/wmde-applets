@@ -44,7 +44,6 @@ openconnect-next = Далі
 openconnect-untrusted = Сертифікат сервера { $host } не пройшов перевірку
 openconnect-trust = Довіряти
 openconnect-failed = Не вдалося увійти
-openconnect-close = Закрити
 openconnect-no-server = У профілі не вказано сервер
 
 # Secrets window opened by the applet's secret agent
