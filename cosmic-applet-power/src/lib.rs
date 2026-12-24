@@ -20,12 +20,7 @@ use cosmic::{
 };
 use std::sync::LazyLock;
 
-use cosmic_login1_zbus::{
-    manager::ManagerProxy,
-    session::{SessionClass, SessionProxy, SessionType},
-    user::UserProxy,
-};
-use rustix::process::getuid;
+use cosmic_login1_zbus::{manager::ManagerProxy, session::SessionProxy};
 use tokio::process;
 use zbus::Connection;
 
@@ -359,38 +354,16 @@ async fn suspend() -> zbus::Result<()> {
 async fn lock() -> zbus::Result<()> {
     let connection = Connection::system().await?;
     let manager_proxy = ManagerProxy::new(&connection).await?;
-    // Get the session this current process is running in
-    let our_uid = getuid().as_raw() as u32;
-    let user_path = manager_proxy.get_user(our_uid).await?;
-    let user = UserProxy::builder(&connection)
-        .path(user_path)
+    // WMDE: lock the session this process runs in. Upstream locks every session of the user that
+    // is not of type "tty", but it is the greeter that sets the type, so a session logged in
+    // automatically is a "tty" one and was never locked. logind finds the session by the cgroup:
+    // the panel and its applets stay in that of the session, wmde-session does not move them out.
+    let session_path = manager_proxy.get_session_by_PID(std::process::id()).await?;
+    let session = SessionProxy::builder(&connection)
+        .path(session_path)
         .build()
         .await?;
-    // Lock all non-TTY sessions of this user
-    let sessions = user.sessions().await?;
-    let mut locked_successfully = false;
-    for (_, session_path) in sessions {
-        let Ok(session) = SessionProxy::builder(&connection)
-            .path(session_path)
-            .build()
-            .await
-        else {
-            continue;
-        };
-
-        if session.class().await == Ok(SessionClass::User)
-            && session.type_().await? != SessionType::TTY
-            && session.lock().await.is_ok()
-        {
-            locked_successfully = true;
-        }
-    }
-
-    if locked_successfully {
-        Ok(())
-    } else {
-        Err(zbus::Error::Failure("locking session failed".to_string()))
-    }
+    session.lock().await
 }
 
 async fn log_out() -> zbus::Result<()> {
