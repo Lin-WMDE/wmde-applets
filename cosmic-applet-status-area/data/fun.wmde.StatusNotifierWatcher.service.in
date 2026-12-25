@@ -1,5 +1,8 @@
 [Unit]
 Description=WMDE Status Notifier Watcher backend
+# Ends with the session: the user manager outlives it, and the next one would go on with the
+# program from before an update.
+PartOf=graphical-session.target
 
 [Service]
 Type=dbus
