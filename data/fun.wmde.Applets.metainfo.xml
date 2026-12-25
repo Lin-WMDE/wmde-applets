@@ -6,7 +6,7 @@
   <project_group>WMDE</project_group>
   <developer_name>WMDE</developer_name>
   <url type="homepage">https://github.com/Lin-WMDE/wmde-applets</url>
-  <url type="bugtracker">https://github.com/Lin-WMDE/wmde-applets</url>
+  <url type="bugtracker">https://github.com/Lin-WMDE/wmde-desktop/issues</url>
   <name>WMDE Applets</name>
   <name xml:lang="ar">بريمجات WMDE</name>
   <name xml:lang="bg">Графични обекти за WMDE</name>
