@@ -96,7 +96,8 @@ impl Minimize {
             if let Some(appid) = fde::find_app_by_id(&self.desktop_entries, unicase_appid) {
                 appid
             } else {
-                tracing::warn!(appid, "could not find desktop entry for app");
+                // WMDE: a window need not have an entry: a dialog of a portal has none.
+                tracing::debug!(appid, "could not find desktop entry for app");
                 let mut entry = fde::DesktopEntry {
                     appid: appid.to_owned(),
                     groups: Default::default(),

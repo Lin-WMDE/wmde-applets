@@ -956,7 +956,8 @@ impl CosmicAppList {
             if let Some(entry) = fde::find_app_by_id(&self.desktop_entries, unicase_appid) {
                 entry.clone()
             } else {
-                tracing::error!(id = info.app_id, "could not find desktop entry for app");
+                // WMDE: a window need not have an entry: a dialog of a portal has none.
+                tracing::debug!(id = info.app_id, "could not find desktop entry for app");
                 let mut fallback_entry = fde::DesktopEntry::from_appid(info.app_id.clone());
                 // proton opens games as steam_app_X, where X is either
                 // the steam appid or "default". games with a steam appid
