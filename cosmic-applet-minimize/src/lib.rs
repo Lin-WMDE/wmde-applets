@@ -169,7 +169,9 @@ impl cosmic::Application for Minimize {
                     self.tx = Some(tx);
                 }
                 WaylandUpdate::Finished => {
-                    panic!("Wayland Subscription ended...")
+                    // WMDE: as the app list does. A panic would leave a core dump at the end of
+                    // every session.
+                    std::process::exit(1);
                 }
                 WaylandUpdate::Toplevel(t) => match t {
                     ToplevelUpdate::Add(toplevel_info) | ToplevelUpdate::Update(toplevel_info) => {

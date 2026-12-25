@@ -147,7 +147,12 @@ fn thread(conn: Connection, sender: mpsc::Sender<Event>) {
         sender,
     };
     loop {
-        event_queue.blocking_dispatch(&mut app_data).unwrap();
+        // WMDE: the compositor is gone at the end of the session. End the thread; a panic would
+        // abort the applet and leave a core dump.
+        if let Err(err) = event_queue.blocking_dispatch(&mut app_data) {
+            tracing::error!("lost the connection to the compositor: {err}");
+            break;
+        }
     }
 }
 

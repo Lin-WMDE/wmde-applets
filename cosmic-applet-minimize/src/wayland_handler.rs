@@ -158,7 +158,7 @@ impl CaptureData {
                 },
             )
             .unwrap();
-        self.conn.flush().unwrap();
+        self.conn.flush().ok()?;
 
         let formats = session
             .wait_while(|data| data.formats.is_none())
@@ -207,7 +207,7 @@ impl CaptureData {
                 session: capture_session.clone(),
             },
         );
-        self.conn.flush().unwrap();
+        self.conn.flush().ok()?;
 
         // TODO: wait for server to release buffer?
         let res = session
@@ -488,7 +488,12 @@ pub(crate) fn wayland_handler(
         if app_data.exit {
             break;
         }
-        event_loop.dispatch(None, &mut app_data).unwrap();
+        // WMDE: the compositor is gone at the end of the session. End the thread; a panic would
+        // abort the applet and leave a core dump.
+        if let Err(err) = event_loop.dispatch(None, &mut app_data) {
+            tracing::error!("lost the connection to the compositor: {err}");
+            break;
+        }
     }
 }
 

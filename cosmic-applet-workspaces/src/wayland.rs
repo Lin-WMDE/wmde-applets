@@ -100,7 +100,12 @@ pub fn spawn_workspaces(tx: mpsc::Sender<Vec<Workspace>>) -> SyncSender<Workspac
                 })
                 .unwrap();
             while state.running {
-                event_loop.dispatch(None, &mut state).unwrap();
+                // WMDE: the compositor is gone at the end of the session. End the thread; a panic
+                // would abort the applet and leave a core dump.
+                if let Err(err) = event_loop.dispatch(None, &mut state) {
+                    tracing::error!("lost the connection to the compositor: {err}");
+                    break;
+                }
             }
         });
     } else {
