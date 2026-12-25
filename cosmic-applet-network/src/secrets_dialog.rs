@@ -405,9 +405,12 @@ impl cosmic::Application for SecretsDialog {
                 Step::Failed(error) => {
                     let alert = widget::alert(fl!("openconnect-failed"), Message::Cancel)
                         .body(error.as_str());
-                    // An alert has no width of its own to set.
-                    return self
-                        .window(widget::container(alert).width(Length::Fixed(DIALOG_WIDTH)));
+                    return self.window(|| {
+                        // An alert has no width of its own to set.
+                        widget::container(alert)
+                            .width(Length::Fixed(DIALOG_WIDTH))
+                            .into()
+                    });
                 }
             },
         }
@@ -416,13 +419,17 @@ impl cosmic::Application for SecretsDialog {
             dialog = dialog.control(column::with_children(controls).spacing(spacing.space_xs));
         }
 
-        self.window(dialog)
+        self.window(|| dialog.into())
     }
 }
 
 impl SecretsDialog {
-    /// Draws `content` in the window.
-    fn window<'a>(&'a self, content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+    /// Draws `content` in the window. The dialog becomes an element inside `content`, so that it
+    /// is laid out as the body of the window and not as a card with a border of its own.
+    fn window<'a>(
+        &'a self,
+        content: impl FnOnce() -> Element<'a, Message>,
+    ) -> Element<'a, Message> {
         WindowType::Dialog.view(
             &self.core,
             self.window,
@@ -432,7 +439,7 @@ impl SecretsDialog {
                 // The only button of the title bar is Cancel, or OK once the sign-in failed.
                 _ => Message::Cancel,
             },
-            content,
+            widget::dialog::in_window(content),
         )
     }
 
